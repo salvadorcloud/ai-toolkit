@@ -1,0 +1,18 @@
+# Audience personas
+
+One section per persona. The `audience-reader` reviewer lens loads the persona named by a
+content type and reads the draft as that person. Keep each to what changes a writing decision:
+what they are responsible for, what they already know, what they distrust, what makes them stop
+reading, and what a good outcome looks like for them.
+
+## example-persona
+
+**Remit.** What this person is accountable for.
+
+**Already knows.** The background you must not re-explain.
+
+**Distrusts.** The claims and framings that cost you credibility with them.
+
+**Stops reading when.** The specific failure that loses them.
+
+**A good outcome.** What they want to be able to do after reading.

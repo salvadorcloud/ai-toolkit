@@ -1,0 +1,8 @@
+# Justified exceptions for gitops/lib/check-hardcoding.sh. One `pattern  # justification` per
+# line. A finding is suppressed when its `file:line` or its matched text CONTAINS the pattern, so
+# an entry also suppresses any other finding on a line that contains it (TK-119).
+
+projects/personal        # The retired location-based exemption (TK-084, TK-114), quoted as a rule in guards and tool instructions. Nothing resolves it.
+docs/decisions/log.md:   # Append-only history. It quotes the paths and rules it retires, and is never rewritten.
+docs/archive/decisions/log.md:   # The same history, its closed entries moved verbatim by the registers gate.
+CHANGELOG.md:            # Append-only history, for the same reason.

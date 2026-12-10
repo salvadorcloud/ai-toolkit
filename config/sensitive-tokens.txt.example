@@ -1,0 +1,12 @@
+# Sensitive tokens for the public-readiness gate. CONFIDENTIAL: the real file is the list of
+# names it exists to keep out of a published repository, so it never leaves the machine.
+#
+# One token per line. Matching ignores case and is by substring, so a short token matches
+# inside ordinary words: write the longest form that is still what a reader would recognise.
+# A token may contain spaces. Anything after a # is a comment.
+#
+# Without this file the gate derives a list from the disclosure registry: each entity's id,
+# name and brands of four characters or more. Use this file when that is not enough, for
+# example for a short name, a person, or an internal product name.
+Example Client Name
+example-internal-product

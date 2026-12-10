@@ -1,0 +1,1571 @@
+#!/usr/bin/env bash
+# sct - the single entry point for the toolkit.
+#
+# One command, so a consuming repository never has to know where an individual script lives.
+# That indirection is the point: scripts can move, be renamed or be replaced without every
+# repository in the fleet needing to change (Goal G17).
+#
+# Every subcommand is safe to run with no configuration present. Zero-config must always work:
+# a tool that only functions once someone has set it up correctly is a tool nobody adopts.
+set -uo pipefail
+# Resolve this script's real location, following symlinks. `sct` is installed onto PATH as a
+# symlink, so ${BASH_SOURCE[0]} is the LINK, and taking its dirname points at the link's
+# directory rather than the toolkit. Every path the tool loads would then be wrong. macOS ships
+# a BSD readlink without -f on older releases, so this walks the chain by hand.
+sct_real_dir() {
+  local src="$1" dir
+  while [ -L "$src" ]; do
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+SCT_HOME="$(cd "$(sct_real_dir "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$SCT_HOME/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+sct <command> [options]
+
+  doctor              dependency and environment check; names what degraded and to what
+  init                adopt the toolkit here: write the profile and lockfile
+  validate            check every declaration against its schema
+  vendor [--profile gates|full] [--check]
+                      fetch a pinned copy of the toolkit into this repository;
+                      --check verifies the existing copy still matches, and writes nothing
+  update [--all]      move to a newer version as a reviewable diff
+  audit [--all]       detect drift between declarations and reality; fleet coverage
+  registers check|sync|status
+                      registers hold only open work: check judges each live file and its
+                      archive [--strict] [--range <base>...HEAD]; sync moves closed entries to
+                      the archive and regenerates the indexes; status prints one line per register
+  sweep [--prepare]   the scheduled fleet pass: report coverage and staleness, and with
+                      --prepare commit one update branch per stale repository, each in a
+                      worktree beside it (<repo>--toolkit-<version>). Never pushes, never
+                      merges, and never moves a repository's own checkout
+  adopt <dir|repo>    adopt the toolkit in every repository in a folder, or in one repository
+                      [--profile gates|full] [--dry-run]
+                      [--force] [--include-exempt] [--allow-dirty]
+                      [--in-place]  (only for a host whose hook container cannot see
+                      a worktree's git directory)
+  exempt <dir> --note "<why>"
+                      record a folder, and every subdirectory under it, as exempt from
+                      adoption and hooks, with the reason; --list shows the register,
+                      --remove <dir> withdraws it, and works after the folder is gone
+  session start <type>/<what>|list|end <name>
+                      isolate concurrent sessions in their own worktrees
+  resolve <key>       show what a setting resolves to and which layer answered
+  record append|summary
+                      emit a run record, or report what the records show
+  identity            report declared vs actual git and forge identity
+  forge [slug]        which authenticated account can see a repository; tells a
+                      wrong active account apart from a repository that is absent
+  release [--tag]     cut a release of this repository with a derived number: prepare the
+                      chore(release) commit on its own branch, or, once it has merged,
+                      sign, verify and push its tag. [--remote <name>] [--no-push]
+  ci --local [--base <branch>] [--title <pr title>] [<ref>]
+                      run this repository's GitHub workflow here, as hosted CI would for a pull
+                      request: a fresh clone per job, an empty HOME, the strict token scan.
+                      Prints pass, FAIL or skip per step and records the result for the commit;
+                      exits 0 only when every applicable step passed. [--workflow PATH]
+                      [--job NAME] [--keep]. `ci-local` is a deprecated alias
+  version             print the toolkit version
+
+Run any command with --help for detail.
+EOF
+}
+
+# ---------------------------------------------------------------- doctor
+cmd_doctor() {
+  local missing=0 degraded=0
+  printf 'toolkit %s at %s\n' "$(sct_version)" "$SCT_HOME"
+  for d in git bash python3; do
+    if sct_have "$d"; then printf '  required  %-10s ok\n' "$d"
+    else printf '  required  %-10s MISSING\n' "$d"; missing=$((missing+1)); fi
+  done
+  # Optional dependencies must state what is lost, never fail silently (G44).
+  opt_report() { # name, what-is-lost
+    if sct_have "$1"; then printf '  optional  %-10s ok\n' "$1"
+    else printf '  optional  %-10s absent: %s\n' "$1" "$2"; degraded=$((degraded+1)); fi
+  }
+  opt_report jq       "hooks that parse tool payloads pass through instead of guarding"
+  opt_report gh       "forge-account verification is skipped"
+  opt_report gitleaks "secret content scanning is skipped; placement checks still run"
+  if python3 -c 'import yaml' 2>/dev/null; then printf '  optional  %-10s ok\n' "pyyaml"
+  else printf '  optional  %-10s absent: YAML declarations cannot be validated\n' "pyyaml"; degraded=$((degraded+1)); fi
+
+  local r; r="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$r" ]; then
+    printf '  repo      %s\n' "$r"
+    [ -r "$r/.claude/profile.yaml" ] && printf '  profile   declared\n' || printf '  profile   ABSENT: run `sct init`\n'
+    [ -r "$r/.claude/toolkit.lock" ] && printf '  lockfile  %s\n' "$(sct_yaml_get "$r/.claude/toolkit.lock" version)" || printf '  lockfile  absent\n'
+  else
+    printf '  repo      not inside a git repository\n'
+  fi
+  [ "$missing" -gt 0 ] && { sct_block "$missing required dependency/dependencies missing"; return 1; }
+  [ "$degraded" -gt 0 ] && sct_note "$degraded optional dependency/dependencies absent; behaviour above"
+  return 0
+}
+
+# ---------------------------------------------------------------- init
+cmd_init() {
+  local r; r="$(sct_root)" || return 2
+  local prof="$r/.claude/profile.yaml"
+  [ -e "$prof" ] && { sct_warn "profile already exists: $prof"; sct_note "edit it, or delete it to re-run init"; return 0; }
+  mkdir -p "$r/.claude"
+
+  local name tier email gname key remote account todo=()
+  # The repository's name, not the directory this happens to run in. Inside a worktree the
+  # directory is the worktree's, so deriving from it named every adopted repository
+  # "<repo>--adopt-<version>" (TK-044). Prefer the remote slug, then the main working tree,
+  # and only then the current directory.
+  remote="$(git -C "$r" remote get-url origin 2>/dev/null || true)"
+  if [ -n "$remote" ]; then
+    name="$(printf '%s' "$remote" | sed -E 's#\.git$##; s#.*[:/]##')"
+  else
+    local main_wt; main_wt="$(git -C "$r" worktree list 2>/dev/null | head -1 | awk '{print $1}')"
+    [ -n "$main_wt" ] && name="$(basename "$main_wt")" || name="$(basename "$r")"
+  fi
+  email="$(git -C "$r" config --get user.email || true)"
+  gname="$(git -C "$r" config --get user.name || true)"
+  key="$(git -C "$r" config --get user.signingkey || true)"
+  # Record the LONG KEY ID, not the full fingerprint. A 40-character fingerprint is public by
+  # design, but it is also 40 high-entropy hex characters, so secret scanners flag it as a
+  # generic API key and refuse the push. Adoption would then trip the gate in every repository
+  # whose signing key is stored as a fingerprint (TK-046). The last 16 characters identify the
+  # same key, are what git accepts, and are what most configurations already hold.
+  case "$key" in
+    [0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]*)
+      [ "${#key}" -eq 40 ] && key="${key: -16}" ;;
+  esac
+  tier="$(git -C "$r" config --get gitops.tier || true)"
+
+  # POLICY BEATS A STALE LOCAL SETTING. The registry marks some paths exempt; a repository there
+  # carrying `gitops.tier` from an earlier wiring is drift, not a decision. Recording what the
+  # local config happens to say would launder that drift into a declaration, so the exempt
+  # classification wins and the disagreement is surfaced for a human (TK-071).
+  local registry_exempt=no reg_e
+  reg_e="${CLAUDE_CONFIG_HOME:-$HOME/.claude}/config/gitops-tiers.json"
+  if [ -r "$reg_e" ] && sct_have jq; then
+    local ex
+    while IFS= read -r ex; do
+      ex="${ex/#\~/$HOME}"
+      case "$r" in $ex) registry_exempt=yes ;; esac
+    done < <(jq -r '.exempt[]? // empty' "$reg_e" 2>/dev/null)
+  fi
+  if [ "$registry_exempt" = yes ]; then
+    if [ -n "$tier" ] && [ "$tier" != "exempt" ]; then
+      todo+=("gitops.tier: the registry marks this repository EXEMPT, but its git config says '$tier' and fleet hooks may be attached. Recorded as exempt; resolve the git config.")
+    fi
+    tier=exempt
+  fi
+
+  # EXEMPT IS DECIDED FIRST. A repository the registry marks exempt is exempt whatever the forge
+  # says its visibility is: exemption is a policy decision somebody made, and visibility is a
+  # different question. Asking the forge first meant a private exempt repository was recorded as
+  # `private`, quietly reclassifying it (TK-071, against TK-045's intent).
+  if [ -z "$tier" ]; then
+    local reg_e; reg_e="${CLAUDE_CONFIG_HOME:-$HOME/.claude}/config/gitops-tiers.json"
+    if [ -r "$reg_e" ] && sct_have jq; then
+      local ex
+      while IFS= read -r ex; do
+        ex="${ex/#\~/$HOME}"
+        case "$r" in $ex) tier=exempt ;; esac
+      done < <(jq -r '.exempt[]? // empty' "$reg_e" 2>/dev/null)
+    fi
+  fi
+
+  # Infer the tier from remote visibility when the forge can tell us; otherwise the safe
+  # default. Never guess a repository is public: that failure is one-directional.
+  if [ -z "$tier" ] && sct_have gh && [ -n "$remote" ]; then
+    local slug vis
+    slug="$(printf '%s' "$remote" | sed -E 's#.*[:/]([^/]+/[^/]+)(\.git)?$#\1#')"
+    # PINNED TO THE OWNER, not to the active account. Reading visibility with whatever account
+    # `gh` happens to have active makes this answer depend on global mutable state that another
+    # session can move mid-run, and the wrong answer is silent: a 404 from the wrong account is
+    # indistinguishable from an absent repository, so this defaulted the tier (TK-082, TK-094).
+    # With no stored token for that owner this is a bare `gh` call, and the resolution below
+    # still catches the ambiguity.
+    vis="$(sct_gh_as "${slug%%/*}" repo view "$slug" --json visibility -q .visibility 2>/dev/null || true)"
+    case "$vis" in PUBLIC) tier=public ;; PRIVATE) tier=private ;; esac
+    # An empty answer is AMBIGUOUS: GitHub returns the same 404 for "you cannot see this" and
+    # "this does not exist", so `|| true` silently turned a wrong active account into an absent
+    # repository and this defaulted the tier. Resolve it rather than swallowing it (TK-082).
+    if [ -z "$vis" ]; then
+      local seen; seen="$(bash "$SCT_HOME/scripts/forge-visibility.sh" "$slug" --quiet 2>/dev/null)"
+      case "$seen" in
+        wrong-account*)
+          todo+=("gitops.tier: could not read $slug with the active forge account; '${seen#wrong-account }' can see it. Switch and re-run 'sct init' rather than trusting the default.") ;;
+      esac
+    fi
+  fi
+  [ -z "$tier" ] && { tier=private; todo+=("gitops.tier: defaulted to private, the safe value. Confirm it."); }
+
+  # The forge account cannot be inferred from a remote alone when several accounts exist.
+  account=""
+  case "$remote" in
+    *github.com:*|*github.com/*) account="$(printf '%s' "$remote" | sed -E 's#.*[:/]([^/]+)/[^/]+$#\1#')" ;;
+  esac
+  [ -z "$account" ] && todo+=("identity.account: could not infer. Set the forge account this repository must use.")
+  [ -z "$email" ] && todo+=("identity.email: no git email configured for this repository.")
+
+  local alias_line=""
+  case "$remote" in
+    # The alias is the HOST, not the whole user@host prefix. Capturing 'git@github.com.d1'
+    # still matched the guard's substring check, so nothing failed and the wrong value sat in
+    # every profile written from an aliased remote (TK-047).
+    *github.com.*:*) alias_line="  ssh_alias: $(printf '%s' "$remote" | sed -E 's#^([^:]*@)?([^:]+):.*#\2#')" ;;
+  esac
+
+  {
+    printf '# Repository profile. The single place this repository describes itself (TK-009).\n'
+    printf '# Skill manifests inherit from this and hold only what is genuinely skill-specific.\n'
+    printf '# Written by `sct init` on %s. Fields it could not infer are listed under `todo`.\n' "$(date +%Y-%m-%d)"
+    printf '# Schema: %s\n\n' "schemas/repo-profile.schema.json"
+    printf 'version: 1\n\n'
+    printf 'repo:\n  name: %s\n  purpose: "TODO: one sentence, what this repository is."\n\n' "$name"
+    printf 'identity:\n'
+    [ -n "$account" ] && printf '  account: %s\n' "$account"
+    [ -n "$gname" ] && printf '  name: %s\n' "$gname"
+    printf '  email: %s\n' "${email:-TODO}"
+    [ -n "$key" ] && printf '  signing_key: %s\n' "$key"
+    [ -n "$alias_line" ] && printf '%s\n' "$alias_line"
+    [ -n "$remote" ] && printf '  remote: %s\n' "$remote"
+    printf '\ngitops:\n  tier: %s\n  main_policy: pr-only\n\n' "$tier"
+    printf 'concurrency:\n  model: worktree\n\n'
+    cmd_init_registers_block
+    if [ "${#todo[@]}" -gt 0 ]; then
+      printf 'todo:\n'
+      local t; for t in "${todo[@]}"; do printf '  - "%s"\n' "$t"; done
+    fi
+  } > "$prof"
+
+  # The toolkit is not a consumer of itself: a lockfile pointing at its own version says
+  # nothing and would drift on every release.
+  if [ "$r" != "$SCT_HOME" ]; then
+    cmd_vendor_lockfile "$r" "gates"
+    printf 'wrote %s\n' ".claude/toolkit.lock"
+  fi
+  printf 'wrote %s\n' "${prof#"$r"/}"
+  if [ "${#todo[@]}" -gt 0 ]; then
+    printf '\n%d field(s) could not be inferred and are listed under `todo`:\n' "${#todo[@]}"
+    local t; for t in "${todo[@]}"; do printf '  - %s\n' "$t"; done
+    printf '\nThey are recorded rather than guessed. `sct validate` will keep reporting them.\n'
+  fi
+  return 0
+}
+
+# The default register layout the docs standard names (D11), written commented out: a repository
+# adopts it by uncommenting, and departs from it by declaration. Uncommented with no live files,
+# `sct registers check` exits 2 until the files exist, because a check that read nothing is not a
+# pass. The prefixes are placeholders; choose ones that read as this repository's own.
+cmd_init_registers_block() {
+  cat <<'BLOCK'
+# Registers: files whose open entries are what people read, each with an archive under the
+# docs root's archive directory for closed ones. Uncomment to adopt; `sct registers check`
+# judges them.
+# registers:
+#   decisions:
+#     live: docs/decisions/log.md
+#     shape: sections
+#     prefix: DEC
+#     live_statuses: [Active]
+#     terminal_statuses: [Superseded, Withdrawn, Absorbed]
+#   debt:
+#     live: docs/plans/debt.md
+#     shape: sections
+#     prefix: DEBT
+#     live_statuses: [Open, Accepted]
+#     terminal_statuses: [Resolved, Closed, Withdrawn]
+#   queue:
+#     live: docs/plans/queue.md
+#     shape: rows
+#     prefix: QUEUE
+#     live_statuses: [Queued, Triggered]
+#     terminal_statuses: [Done, Dropped, Superseded]
+#   plans:
+#     live: docs/plans
+#     shape: files
+#     live_statuses: [Planned, Started]
+#     terminal_statuses: [Built, Withdrawn, Superseded]
+# archive_index: docs/archive/README.md
+
+BLOCK
+}
+
+# ---------------------------------------------------------------- registers
+# A thin alias for people (docs/plans/live-registers-and-archives.md): the module is the entry
+# point a consuming repository runs, and scripts/check-registers.sh is the suite's and CI's.
+cmd_registers() {
+  case "${1:-}" in
+    check|sync|status) python3 "$SCT_HOME/scripts/registers.py" "$@" ;;
+    -h|--help) sed -n '/^  registers /,/^  sweep /p' "$0" | sed '$d' ;;
+    "") sed -n '/^  registers /,/^  sweep /p' "$0" | sed '$d'; return 2 ;;
+    *) sct_block "registers takes check, sync or status (got '$1')"; return 2 ;;
+  esac
+}
+
+# ---------------------------------------------------------------- lockfile
+cmd_vendor_lockfile() {
+  # ONE WRITER, ONE IDENTIFIER (TK-126). The caller passes what it vendored: `version:` is a bare
+  # release (0.8.0) when the tree is that release's tag, and a `git describe` string only when the
+  # tree is an unreleased checkout, in which case `channel: unreleased` says so in words. Before
+  # this the version came from VERSION and was then overwritten by `git describe` whenever the
+  # checkout ran ahead of its tag (TK-069), so the two identifiers disagreed by construction and
+  # a sweep wrote a release number into commit messages that the lockfiles contradicted.
+  local r="$1" profile="${2:-gates}" ver="${3:-}" commit="${4:-}" channel="${5:-unreleased}"
+  if [ -z "$ver" ]; then
+    # `sct init` writes a lockfile before anything is vendored. It describes the running checkout,
+    # as an unreleased pin, until the first vendor replaces it.
+    commit="$(sct_home_git rev-parse --verify --quiet HEAD 2>/dev/null)"; [ -n "$commit" ] || commit=unreleased
+    ver="$(sct_home_git describe --tags --match 'v[0-9]*' 2>/dev/null || sct_version)"
+    case "$ver" in v[0-9]*-[0-9]*-g*) channel=unreleased ;; v[0-9]*) ver="${ver#v}"; channel=release ;; esac
+  fi
+  mkdir -p "$r/.claude"
+  cat > "$r/.claude/toolkit.lock" <<EOF
+# Records exactly which toolkit version this repository runs, so an upgrade is a reviewable
+# diff rather than silent drift (Goal G5). Written by \`sct init\` and \`sct vendor\`.
+name: salvadorcloud-ai-toolkit
+version: $ver
+channel: $channel
+commit: $commit
+profile: $profile
+installed_at: "$(date -u +%Y-%m-%dT%H:%M:%SZ)"   # quoted: unquoted, YAML reads it as a datetime, not a string
+EOF
+}
+
+# ---------------------------------------------------------------- exempt
+# EXEMPTION IS A RECORDED DECISION, NEVER A LOCATION. The blanket `~/projects/personal/*` rule was
+# removed on 2026-08-27 because it exempted anything placed in that folder without a decision
+# being taken (TK-084). This command reintroduces a folder-wide exemption on purpose, and the
+# difference is the note: it refuses to write one without a reason, stamps the reason with the
+# date and the command, and says out loud that everything placed under the folder later inherits
+# the exemption. Two entries are written, the folder and `<folder>/*`, because every reader
+# (adopt, init, setup-gitops) matches with a shell `case` pattern where `*` crosses `/`, so the
+# glob covers every depth and the bare entry covers the folder itself. The readers are unchanged.
+#
+# The registry is instance data, and on an installed machine `~/.claude/config/gitops-tiers.json`
+# is a symlink into the versioned overlay. The write goes THROUGH the link (`cat > path`), never
+# by renaming a temp file over it, because replacing the link with a plain file would silently
+# unversion every exemption the overlay holds.
+cmd_exempt() {
+  local reg="${CLAUDE_CONFIG_HOME:-$HOME/.claude}/config/gitops-tiers.json"
+  local dir="" note="" mode=add
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --note)   note="${2:-}"; shift 2 ;;
+      --list)   mode=list; shift ;;
+      --remove) mode=remove; shift ;;
+      -h|--help) sed -n '/^  exempt /,/^  session /p' "$0" | sed '$d'; return 0 ;;
+      -*) sct_block "unknown option $1"; return 2 ;;
+      *) dir="$1"; shift ;;
+    esac
+  done
+  sct_need jq || return 2
+  [ -r "$reg" ] || {
+    sct_block "no repository registry at $reg"
+    sct_note "the registry is instance data: install the overlay, or start from config/gitops-tiers.json.example"
+    return 1
+  }
+  if [ "$mode" = list ]; then
+    jq -r '.exempt[]? as $e
+           | "\($e)\t\(.exempt_notes[$e] // .exempt_notes[($e | sub("/\\*$"; ""))] // "(no note recorded)")"' "$reg" \
+      | while IFS=$'\t' read -r e n; do printf '%-45s %s\n' "$e" "$n"; done
+    return 0
+  fi
+  [ -n "$dir" ] || { sct_block "exempt takes a folder"; return 2; }
+
+  # ADDING NEEDS A REAL FOLDER; REMOVING NEEDS ONLY A NAME. Both directions resolved the argument
+  # on disk at first, which made the case `--remove` exists for impossible: the folder was deleted
+  # and its exemption outlived it. That entry is not cosmetic, because the entries are globs, so a
+  # later folder taking the same path inherits an exemption nobody decided on. Existence stays
+  # required when ADDING, where it catches the typo that would otherwise sit in the register
+  # forever exempting nothing.
+  #
+  # A registry entry is a string, and the same folder has several true spellings (`~/x` and
+  # `/Users/<name>/x`; a symlinked parent and its resolved form). Removal therefore matches against
+  # every spelling of the argument rather than one canonical form, including the argument exactly
+  # as typed, so a line copied out of `--list` always matches the entry it was copied from.
+  local -a cands=()
+  _exempt_cand() {
+    local k="${1%/}"; [ -n "$k" ] || return 0
+    local e; for e in ${cands[@]+"${cands[@]}"}; do [ "$e" = "$k" ] && return 0; done
+    cands+=("$k")
+    case "$k" in
+      "$HOME"/*) _exempt_cand "~${k#"$HOME"}" ;;
+      "~/"*)     _exempt_cand "$HOME/${k#\~/}" ;;
+    esac
+  }
+  # The physical spelling of a path whose leaf no longer exists: resolve the deepest ancestor that
+  # does, then re-append the part that is gone. Without this a deleted folder under a symlinked
+  # parent is unreachable, which on macOS is every folder under /tmp or /var, because the entry was
+  # written as /private/var/... while a lexical reading of the same argument says /var/...
+  _exempt_phys() {
+    local p="${1%/}" tail=""
+    while [ -n "$p" ] && [ "$p" != "/" ] && [ ! -d "$p" ]; do
+      tail="/${p##*/}$tail"; p="${p%/*}"; [ -n "$p" ] || p="/"
+    done
+    local base; base="$(cd "$p" 2>/dev/null && pwd -P)" || return 0
+    printf '%s%s' "${base%/}" "$tail"
+  }
+  _exempt_cand "$dir"
+  # Lexical: needs no disk, so it still answers for a folder that has been deleted.
+  local lex; lex="$(python3 -c 'import os,sys;print(os.path.normpath(os.path.abspath(os.path.expanduser(sys.argv[1]))))' "$dir" 2>/dev/null || true)"
+  _exempt_cand "$lex"
+  # Physical, symlinks resolved, whether or not the folder itself is still there.
+  _exempt_cand "$(_exempt_phys "${lex:-${dir/#\~/$HOME}}")"
+  local abs; abs="$(cd "${dir/#\~/$HOME}" 2>/dev/null && pwd -P || true)"
+  _exempt_cand "$abs"
+  local cjson; cjson="$(printf '%s\n' ${cands[@]+"${cands[@]}"} | jq -R . | jq -s .)"
+  local tmp; tmp="$(mktemp)"
+
+  if [ "$mode" = remove ]; then
+    # Read what will go before writing anything, so the command can report exactly what it
+    # withdrew and can fail rather than announce a withdrawal that removed nothing.
+    local -a gone=()
+    while IFS= read -r e; do [ -n "$e" ] && gone+=("$e"); done < <(
+      jq -r --argjson c "$cjson" '.exempt[]? | . as $e | select($c | any(. == $e or (. + "/*") == $e))' "$reg")
+    if [ "${#gone[@]}" -eq 0 ]; then
+      rm -f "$tmp"
+      sct_block "no exemption matches '$dir'"
+      sct_note "run 'sct exempt --list' and pass the path exactly as it appears there"
+      return 1
+    fi
+    jq --argjson c "$cjson" '
+      .exempt = [.exempt[]? | . as $e | select(($c | any(. == $e or (. + "/*") == $e)) | not)]
+      | if .exempt_notes then .exempt_notes |= with_entries(select(.key as $k | ($c | index($k)) == null)) else . end' \
+      "$reg" > "$tmp" || { rm -f "$tmp"; return 1; }
+    cat "$tmp" > "$reg"; rm -f "$tmp"
+    printf 'withdrawn:\n'
+    printf '  %s\n' "${gone[@]}"
+    sct_note "repositories under it are adoptable again; nothing was adopted or attached by this command"
+    return 0
+  fi
+
+  [ -d "${dir/#\~/$HOME}" ] || {
+    rm -f "$tmp"
+    sct_block "not a directory: $dir"
+    sct_note "adding an exemption requires the folder, so a typo cannot become a permanent entry; '--remove' does not"
+    return 2
+  }
+  # Stored with $HOME folded to `~`, like every other entry, so the overlay reads the same on
+  # every machine that shares it. Every reader expands `~` before matching.
+  local key="$abs"; case "$abs" in "$HOME"/*) key="~${abs#"$HOME"}" ;; esac
+  local glob="$key/*"
+  [ -n "$note" ] || {
+    rm -f "$tmp"
+    sct_block "an exemption is a recorded decision, never a location: say why with --note '<reason>'"
+    return 2
+  }
+  jq -e --arg k "$key" '.exempt[]? | select(. == $k)' "$reg" >/dev/null 2>&1 && sct_warn "already exempt: $key (note replaced)"
+  jq --arg k "$key" --arg g "$glob" --arg n "$note" --arg d "$(date -u +%F)" '
+    .exempt = ((.exempt // []) + [$k, $g] | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end))
+    | .exempt_notes = ((.exempt_notes // {}) + {($k): ($n + " Recorded " + $d + " by sct exempt; covers every subdirectory.")})' \
+    "$reg" > "$tmp" || { rm -f "$tmp"; return 1; }
+  cat "$tmp" > "$reg"; rm -f "$tmp"
+  printf 'exempt: %s and everything under it\n' "$key"
+  sct_note "anything placed under $key later is exempt without a further decision; that is the trade the note records"
+  sct_note "repositories already carrying hooks there keep them until 'gitops/setup-gitops.sh' or 'sct init' is re-run"
+  return 0
+}
+
+# ---------------------------------------------------------------- validate
+cmd_validate() {
+  local r; r="$(sct_root)" || return 2
+  local rc=0
+  if [ -r "$r/.claude/profile.yaml" ]; then
+    python3 "$SCT_HOME/scripts/validate.py" --schema "$SCT_HOME/schemas/repo-profile.schema.json" \
+      --file "$r/.claude/profile.yaml" || rc=1
+  else
+    sct_warn "no repository profile: nothing declared to validate"
+    sct_note "run 'sct init'"
+  fi
+  if [ -r "$r/.claude/toolkit.lock" ]; then
+    python3 "$SCT_HOME/scripts/validate.py" --schema "$SCT_HOME/schemas/toolkit-lock.schema.json" \
+      --file "$r/.claude/toolkit.lock" || rc=1
+  fi
+  if [ "$r" = "$SCT_HOME" ]; then
+    python3 "$SCT_HOME/scripts/validate.py" --instance || rc=1
+  fi
+
+  # Every per-skill manifest, against its schema when one exists. Manifests with no schema are
+  # REPORTED rather than passed over: an unvalidated declaration is an unexamined one, and the
+  # gap should be visible while the schema set is still being filled in (Goal G51).
+  local m name schema unschemad=0
+  for m in "$r"/.claude/*.yaml; do
+    [ -e "$m" ] || continue
+    name="$(basename "$m" .yaml)"
+    case "$name" in profile|profile.local|toolkit) continue ;; esac
+    schema="$SCT_HOME/schemas/manifests/$name.schema.json"
+    if [ -e "$schema" ]; then
+      python3 "$SCT_HOME/scripts/validate.py" --schema "$schema" --file "$m" || rc=1
+    elif [ -d "$SCT_HOME/skills/sc-$name" ] || [ -e "$SCT_HOME/agents/sc-$name.md" ]; then
+      # A fleet tool with no schema: a real gap, and the whole point of reporting it.
+      unschemad=$((unschemad+1))
+      sct_warn "no schema yet for .claude/$name.yaml: it is not being validated"
+    else
+      # No fleet tool of that name, so this belongs to a project-local skill or agent. Its
+      # schema is that project's to write; saying so is useful, warning about it is noise.
+      sct_note "no fleet schema for .claude/$name.yaml (project-local; its own repository owns it)"
+    fi
+  done
+  [ "$unschemad" -gt 0 ] && sct_note "$unschemad fleet manifest(s) unvalidated; see schemas/manifests/README.md"
+  bash "$SCT_HOME/scripts/check-namespacing.sh" || rc=1
+  bash "$SCT_HOME/scripts/check-style.sh" || rc=1
+  # The boundary against the instance overlay can only be checked where the overlay exists,
+  # which is this machine and never CI. It belongs here rather than in the workflow, and it
+  # self-guards outside the toolkit (TK-076).
+  bash "$SCT_HOME/scripts/check-boundary.sh" || rc=1
+  bash "$SCT_HOME/scripts/check-proposal.sh" || rc=1
+  bash "$SCT_HOME/scripts/check-doc-claims.sh" || rc=1
+  [ "$rc" -eq 0 ] && printf 'validate: clean\n'
+  return "$rc"
+}
+
+# ---------------------------------------------------------------- vendor
+cmd_vendor() {
+  local r profile="gates" check=0 unreleased=0
+  r="$(sct_root)" || return 2
+  [ "${SCT_VENDOR_FROM:-}" = checkout ] && unreleased=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --profile) profile="${2:-gates}"; shift 2 ;;
+      # A PIN NAMES A RELEASE (TK-126). By default the vendored tree is the newest release tag's
+      # tree, read with `git archive`, whatever branch or commit the toolkit checkout is on.
+      # --unreleased vendors the checkout instead and the lockfile says so (`channel:
+      # unreleased`), for a repository that has decided to run ahead of a release.
+      # SCT_VENDOR_FROM=checkout is the same choice for a caller that vendors through another
+      # command (adopt, init, this repository's tests).
+      --unreleased) unreleased=1; shift ;;
+      # Generation and verification through the same code path (Goal G49): --check vendors to a
+      # temporary directory and compares, so "what it should be" is never a second implementation
+      # that can drift from the first. It catches a hand-edited vendored file, which is otherwise
+      # invisible: the copy looks installed and behaves differently.
+      --check) check=1; shift ;;
+      # AN UNRECOGNISED FLAG IS NEVER A NO-OP HERE. This arm used to be `*) shift`, which
+      # swallowed anything it did not know and fell through to the `rm -rf "$dest"` below. So
+      # `sct vendor --help`, the flag people type when they are NOT ready to run something,
+      # deleted the vendored tree, re-vendored it and exited 0. Found in a client repository.
+      -h|--help) sed -n '/^  vendor /,/^  update /p' "$0" | sed '$d'; return 0 ;;
+      *) sct_block "vendor: unknown option '$1'"; sct_note "usage: sct vendor [--profile gates|full] [--unreleased] [--check]"; return 2 ;;
+    esac
+  done
+  case "$profile" in gates|full) ;; *) sct_block "unknown profile '$profile' (gates|full)"; return 2 ;; esac
+  [ "$r" = "$SCT_HOME" ] && { sct_block "refusing to vendor the toolkit into itself"; return 2; }
+
+  local dest="$r/.claude/toolkit"
+  if [ "$check" -eq 1 ]; then
+    [ -d "$dest" ] || { sct_block "nothing vendored at ${dest#"$r"/}"; return 1; }
+    # WHAT --check IS ACTUALLY FOR, AND THE QUESTION IT USED TO ANSWER INSTEAD.
+    #
+    # Two questions ride here and only the first belongs at push time:
+    #   (a) has this vendored copy been altered since it was vendored?
+    #   (b) is the running toolkit the version this repository pinned?
+    #
+    # This answered neither. It copied from $SCT_HOME and diffed, so it asked "does this match
+    # whatever checkout the running sct lives in", which is (b) wearing (a)'s clothes. Under a
+    # correct symlink the two agree and the difference is invisible; when they diverged it failed
+    # in both directions. A client repository pinned to a released tag was told its copy had
+    # drifted, and its pre-push guard refused every push, because the machine symlink had been
+    # repointed at an unmerged branch. And a lock naming one version over a tree from another
+    # returned exit 0 with a success message naming a version that was not the pin.
+    #
+    # (a) IS ANSWERABLE FROM THE REPOSITORY ALONE, at any pin distance, offline, always: hash the
+    # files at vendor time and check the hashes. No toolkit checkout is consulted, so it cannot be
+    # wrong about provenance. That removes the class rather than the instance.
+    #
+    # WHAT THIS DETECTS, AND WHAT IT DOES NOT. The manifest is committed beside the tree it
+    # attests, so it is SELF-ATTESTING: edit a vendored file and its manifest entry together and
+    # this returns 0. That is the right trade for drift, because the manifest change is then a
+    # reviewable diff and review is the real control. It means --check detects DRIFT AND ACCIDENT,
+    # not a determined adversary, and it must not be cited as a tamper-evidence control. Written
+    # here because somebody will eventually be asked in a security questionnaire, and the honest
+    # answer is cheap now and expensive to retrofit once the stronger claim is in circulation.
+    #
+    # EXIT CODES ARE PART OF THE CONTRACT. 0 verified match, 1 verified MISMATCH, 3 CANNOT VERIFY.
+    # Callers must not collapse 1 and 3: "the copy was edited" justifies blocking a push, "I could
+    # not tell" does not, and an earlier draft of this fix conflated them and would have blocked
+    # every correctly-vendored repository in the fleet for the whole window between releases.
+    local man="$r/.claude/toolkit.manifest"
+    if [ ! -r "$man" ]; then
+      sct_warn "no $(basename "$man"): this copy was vendored before manifests existed"
+      sct_note "integrity CANNOT BE VERIFIED from this repository alone. Re-run 'sct vendor' to write one."
+      return 3
+    fi
+    local bad=0 miss=0 want got f
+    while IFS=' ' read -r want f; do
+      [ -n "$want" ] && [ -n "$f" ] || continue
+      if [ ! -f "$r/$f" ]; then
+        miss=$((miss+1)); sct_block "vendored file missing: $f"
+        # A manifest written before the ignore pre-flight existed can list a path the host ignores.
+        # In a fresh clone the file is then missing for a reason the reader can act on, so say it.
+        local why; why="$(git -C "$r" check-ignore -v --no-index "$f" 2>/dev/null | cut -f1)"
+        [ -n "$why" ] && sct_note "ignored by $why: it was vendored on a disk that had it and no commit carried it. Add '!$f' to .gitignore and re-run 'sct vendor'."
+        continue
+      fi
+      got="$( (shasum -a 256 "$r/$f" 2>/dev/null || sha256sum "$r/$f" 2>/dev/null) | awk '{print $1}')"
+      [ "$got" = "$want" ] || { bad=$((bad+1)); sct_block "vendored file altered since it was vendored: $f"; }
+    done < "$man"
+    # A file ADDED to the vendored tree is drift too, and hashing what the manifest lists can
+    # never see it.
+    local extra=0 tracked
+    while IFS= read -r tracked; do
+      [ -n "$tracked" ] || continue
+      grep -q " ${tracked}\$" "$man" || { extra=$((extra+1)); sct_block "file present in the vendored tree but not vendored: $tracked"; }
+    done < <(cd "$r" && find .claude/toolkit -type f 2>/dev/null | sort)
+    if [ "$((bad+miss+extra))" -gt 0 ]; then
+      sct_note "an edited vendored gate behaves differently from the version its lockfile names."
+      sct_note "run 'sct vendor' to restore it."
+      return 1
+    fi
+    # (b), reported and never fatal: knowing the pin is not the running toolkit is useful, and it
+    # is not a reason to stop somebody pushing.
+    local pinned_commit running_commit
+    pinned_commit="$(sct_yaml_get "$r/.claude/toolkit.lock" commit)"
+    running_commit="$(sct_home_git rev-parse --verify --quiet HEAD 2>/dev/null || echo unreleased)"
+    if [ -n "$pinned_commit" ] && [ "$pinned_commit" != "unreleased" ] && [ "$running_commit" != "unreleased" ] \
+       && [ "$pinned_commit" != "$running_commit" ]; then
+      sct_note "for information: this repository pins $(sct_yaml_get "$r/.claude/toolkit.lock" version) ($(printf '%.7s' "$pinned_commit")); the running sct is at $(printf '%.7s' "$running_commit"). The copy is intact either way."
+    fi
+    printf 'vendor --check: the vendored copy is intact, as vendored (%s files)\n' "$(wc -l < "$man" | tr -d ' ')"
+    return 0
+  fi
+  # The gates profile vendors what the GATES need and nothing else. Prose the host will never
+  # execute is still markdown its linters will judge: the documentation standard and the
+  # scaffolding templates failed a host's markdownlint on table formatting, in files nobody in
+  # that repository wrote or reads (TK-063). Vendoring less is the fix, not asking every adopter
+  # to add exclusions. `--profile full` still ships them for a host that wants to scaffold.
+  #
+  # LICENSE RIDES WITH EVERY PROFILE. A vendored tree is a redistributed copy of Apache-2.0 work,
+  # and section 4(a) asks that whoever receives a copy receives the licence text with it. The
+  # tree shipped without it, and a consuming repository worked round that with its own
+  # LICENSES/Apache-2.0.txt. It is not markdown, so the no-prose rule below leaves it alone, and
+  # it lands in the manifest like any other vendored file, so --check notices it going missing.
+  local sets="lib scripts gitops hooks schemas config/docs/check-docs.py config/defaults.yaml config/style-blocking-paths.txt VERSION LICENSE"
+  [ "$profile" = "full" ] && sets="$sets skills agents config/voice config/evidence-vocabulary.md config/docs/standard.md config/docs/templates config/execution-doctrine.md config/run-record.md config/gitops-via-skills.md"
+  local s
+
+  # WHERE THE TREE COMES FROM, AND WHAT THE LOCKFILE WILL SAY ABOUT IT. Resolved before anything
+  # is written, so a refusal leaves the repository as it was. On 2026-09-03 a sweep vendored a
+  # checkout five commits past its tag into four repositories under a commit message naming a
+  # release that did not exist; reading the tag's own tree makes that impossible by construction.
+  local srcdir="$SCT_HOME" ver commit channel tmpsrc=""
+  if [ "$unreleased" -eq 1 ]; then
+    channel=unreleased
+    commit="$(sct_home_git rev-parse --verify --quiet HEAD 2>/dev/null)"; [ -n "$commit" ] || commit=unreleased
+    ver="$(sct_version)"
+    local desc; desc="$(sct_home_git describe --tags --match 'v[0-9]*' 2>/dev/null || true)"
+    [ -n "$desc" ] && ver="$desc"
+  else
+    channel=release
+    local tag; tag="$(sct_latest_release)"
+    if [ -z "$tag" ]; then
+      sct_block "vendor: the toolkit has no release tag to vendor"
+      sct_note "a pin names a release. Cut one in the toolkit (sct release), or vendor this checkout"
+      sct_note "on purpose with --unreleased, which records channel: unreleased in the lockfile. Nothing was written."
+      return 1
+    fi
+    tmpsrc="$(mktemp -d)"
+    if ! sct_home_git archive --format=tar "$tag" | tar -x -C "$tmpsrc" 2>/dev/null; then
+      rm -rf "$tmpsrc"; sct_block "vendor: cannot read $tag from the toolkit at $SCT_HOME"; return 2
+    fi
+    srcdir="$tmpsrc"; ver="${tag#v}"; commit="$(sct_home_git rev-parse "$tag^{commit}")"
+  fi
+
+  # A VENDORED PATH THE HOST IGNORES IS A MANIFEST THAT LIES TO EVERY OTHER CLONE. The manifest
+  # below is written from the tree on THIS disk, and the host's ignore rules decide which of that
+  # tree reaches a commit. Where the two disagree the file exists here and nowhere else: --check
+  # returns 0 on the disk that vendored it and 1 in every fresh clone, "vendored file missing", and
+  # pre-push then refuses every push as a hand-edited copy. Nothing in that clone was edited.
+  #
+  # Found 2026-09-02 in a host whose `*secret*` pattern swallowed scripts/sc-secret, the toolkit's
+  # own secret ACCESSOR, by name alone. `*coverage*` does the same to check-coverage.sh, and both
+  # patterns are ordinary. The host's pattern is not wrong and neither is the file; the vendor run
+  # is the only place that can see both, so it is where the refusal belongs. Checked BEFORE anything
+  # is written, so a refusal leaves the repository exactly as it was, and the remedy is printed as
+  # the exact lines to add. A tracked file is not reported by check-ignore, so a host that has
+  # already un-ignored and committed the path passes here without further ceremony.
+  local ignored="" src rel
+  if git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    for s in $sets; do
+      [ -e "$srcdir/$s" ] || continue
+      while IFS= read -r src; do
+        rel=".claude/toolkit/${src#"$srcdir"/}"
+        if [ "$profile" = "gates" ]; then case "$rel" in *.md) continue ;; esac; fi
+        git -C "$r" check-ignore -q "$rel" 2>/dev/null && ignored="$ignored $rel"
+      done < <(find "$srcdir/$s" -type f 2>/dev/null | sort)
+    done
+  fi
+  if [ -n "$ignored" ]; then
+    [ -n "$tmpsrc" ] && rm -rf "$tmpsrc"
+    sct_block "vendor: this repository's ignore rules would keep vendored file(s) out of every commit:"
+    for rel in $ignored; do printf '         %s\n' "$(git -C "$r" check-ignore -v "$rel" 2>/dev/null)" >&2; done
+    sct_note "the manifest would list them, so every fresh clone would fail 'sct vendor --check' and pre-push would refuse its pushes."
+    sct_note "add to .gitignore, after the pattern that matches, by exact path:"
+    for rel in $ignored; do printf '         !%s\n' "$rel" >&2; done
+    sct_note "nothing was written."
+    return 1
+  fi
+
+  rm -rf "$dest"; mkdir -p "$dest"
+  for s in $sets; do
+    [ -e "$srcdir/$s" ] || continue
+    mkdir -p "$dest/$(dirname "$s")"
+    cp -R "$srcdir/$s" "$dest/$s"
+  done
+  [ -n "$tmpsrc" ] && rm -rf "$tmpsrc"
+  # THE GATES PROFILE CONTAINS NO PROSE. Anything a host will not execute is still a file its
+  # linters will judge, in a directory nobody there wrote or reads. One stray README is enough to
+  # fail a markdown linter on table formatting (TK-063), so the rule is absolute rather than a
+  # list of exceptions to maintain.
+  if [ "$profile" = "gates" ]; then
+    find "$dest" -name '*.md' -type f -delete 2>/dev/null || true
+  fi
+
+  if [ "$check" -eq 1 ]; then
+    local diffout
+    diffout="$(diff -rq "$dest" "$r/.claude/toolkit" 2>&1 || true)"
+    rm -rf "$(dirname "$dest")"
+    if [ -n "$diffout" ]; then
+      sct_block "the vendored copy does not match toolkit $(sct_version):"
+      printf '%s\n' "$diffout" | sed 's|^|  |' | head -20
+      sct_note "re-run 'sct vendor' to restore it; a hand-edited vendored file behaves differently from the version its lockfile names"
+      return 1
+    fi
+    printf 'vendor --check: the vendored copy matches the pinned toolkit %s\n' "$(sct_version)"
+    return 0
+  fi
+
+  # The manifest is what lets --check answer "has this been altered" without consulting any
+  # toolkit checkout. Written here, next to the lockfile, from the tree we just wrote.
+  ( cd "$r" && find .claude/toolkit -type f 2>/dev/null | sort | while IFS= read -r f; do
+      printf '%s %s\n' "$( (shasum -a 256 "$f" 2>/dev/null || sha256sum "$f" 2>/dev/null) | awk '{print $1}')" "$f"
+    done ) > "$r/.claude/toolkit.manifest"
+  cmd_vendor_lockfile "$r" "$profile" "$ver" "$commit" "$channel"
+  printf 'vendored profile=%s version=%s (%s) into %s\n' "$profile" "$ver" "$channel" "${dest#"$r"/}"
+}
+
+# ---------------------------------------------------------------- update
+cmd_update() {
+  if [ "${1:-}" = "--all" ]; then cmd_update_all; return $?; fi
+  local r; r="$(sct_root)" || return 2
+  # The target is the newest RELEASE, never VERSION: VERSION leads the tag for as long as a
+  # release is prepared and untagged, and an update to it would name a version nobody can fetch.
+  local have want latest state
+  have="$(sct_yaml_get "$r/.claude/toolkit.lock" version)"
+  [ -z "$have" ] && { sct_warn "no lockfile here: run 'sct init' first"; return 1; }
+  latest="$(sct_latest_release)"
+  [ -n "$latest" ] || { sct_block "the toolkit has no release tag to update to"; return 1; }
+  want="${latest#v}"
+  state="$(sct_pin_state "$have")"
+  case "$state" in
+    behind*) ;;
+    current) printf 'up to date (%s)\n' "$have"; return 0 ;;
+    *) printf 'pinned to %s, which is not behind the newest release (%s); nothing to move to\n' "$have" "$want"; return 0 ;;
+  esac
+  printf 'updating %s -> %s\n' "$have" "$want"
+  sed -n "/^### $want/,/^### /p" "$SCT_HOME/CHANGELOG.md" 2>/dev/null | head -20
+  local profile; profile="$(sct_yaml_get "$r/.claude/toolkit.lock" profile)"
+  cmd_vendor --profile "${profile:-gates}"
+}
+
+cmd_update_all() {
+  # Reads the tier registry through the precedence chain: this is the one place the fleet is
+  # enumerated, and it is instance data, so its absence is a clear message, not a crash.
+  local reg="${CLAUDE_CONFIG_HOME:-$HOME/.claude}/config/gitops-tiers.json"
+  [ -r "$reg" ] || { sct_block "no repository registry at $reg"; sct_note "the fleet sweep needs the instance overlay installed"; return 1; }
+  sct_need jq || return 2
+  local stale=0 checked=0 diverged=0 latest
+  latest="$(sct_latest_release)"
+  [ -n "$latest" ] || sct_warn "the toolkit has no release tag, so no repository can be behind one"
+  while IFS= read -r repo; do
+    repo="${repo/#\~/$HOME}"
+    [ -d "$repo/.git" ] || continue
+    checked=$((checked+1))
+    # Adoption is a property of the REPOSITORY, not of whichever branch this checkout happens
+    # to be on. `sct audit` learned this (TK-048); this path had not. Two repositories sitting
+    # on feature branches that predate their own adoption were reported as never adopted, and a
+    # refresh sweep would have skipped exactly the repositories it exists to update (TK-083).
+    # READ BOTH, AND SAY WHICH IS WHICH. TK-083 fixed the MISSING-lockfile case by falling back
+    # to the default branch. A lockfile that is present but out of date was still taken at face
+    # value, so immediately after the fleet refresh landed this reported `7 stale` while every
+    # repository's default branch pinned the newest release: every local checkout was simply
+    # un-pulled, and the command was describing this machine rather than the fleet. Always
+    # reading the default branch instead would be the opposite error, making a legitimate local
+    # upgrade in progress read as absent. Both are facts; the fix is to report them as two
+    # (TK-097).
+    local wt repo_pin dref
+    wt="$(sct_yaml_get "$repo/.claude/toolkit.lock" version)"
+    repo_pin=""
+    for dref in "$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)" \
+                origin/main origin/master main master; do
+      [ -n "$dref" ] || continue
+      git -C "$repo" rev-parse --verify --quiet "$dref" >/dev/null 2>&1 || continue
+      repo_pin="$(git -C "$repo" show "$dref:.claude/toolkit.lock" 2>/dev/null |
+                  sed -n 's/^version:[[:space:]]*//p' | tr -d '"' | head -1)"
+      [ -n "$repo_pin" ] && break
+    done
+    # Staleness is a property of the REPOSITORY, so the default branch answers it wherever it
+    # can. The checkout answers only when the repository cannot (no remote-tracking ref yet, a
+    # brand-new adoption not pushed).
+    local have; have="${repo_pin:-$wt}"
+    if [ -z "$have" ]; then printf '  %-45s not adopted\n' "$(basename "$repo")"
+    # Stale means behind the newest RELEASE (TK-126). Comparing against VERSION called every
+    # repository stale whenever a release was prepared and untagged, pointing it at a version
+    # nobody could fetch, and called a repository pinned past the release stale too.
+    elif case "$(sct_pin_state "$have")" in behind*) true ;; *) false ;; esac; then
+      printf '  %-45s %s -> %s\n' "$(basename "$repo")" "$have" "${latest#v}"; stale=$((stale+1))
+    fi
+    # A divergence is reported only when BOTH pins exist and disagree. A checkout with no
+    # lockfile is the ordinary feature-branch case TK-083 already handles, and flagging it would
+    # make the signal noisy enough to ignore (G26).
+    if [ -n "$wt" ] && [ -n "$repo_pin" ] && [ "$wt" != "$repo_pin" ]; then
+      local nw nr dir="differs from"
+      if nw="$(sct_ver_num "$wt")" && nr="$(sct_ver_num "$repo_pin")"; then
+        [ "$nw" -lt "$nr" ] 2>/dev/null && dir="behind"
+        [ "$nw" -gt "$nr" ] 2>/dev/null && dir="ahead of"
+      fi
+      printf '  %-45s checkout %s %s the repository (%s)\n' "$(basename "$repo")" "$wt" "$dir" "$repo_pin"
+      diverged=$((diverged+1))
+    fi
+  done < <(jq -r '.repos | keys[]' "$reg" 2>/dev/null)
+  printf 'checked %d repositories, %d stale\n' "$checked" "$stale"
+  # Silent when clean (G26). When it speaks, it names which question each number answers, because
+  # collapsing the two is what produced a "7 stale" that was really "7 un-pulled".
+  if [ "$diverged" -gt 0 ]; then
+    sct_warn "$diverged checkout(s) pin a different version from their own default branch"
+    sct_note "staleness above is the REPOSITORY's, read from the default branch. A checkout behind"
+    sct_note "its repository is un-pulled; one ahead is a local upgrade that has not landed."
+  fi
+  printf 'Nothing has been changed. `sct sweep --prepare` prepares one branch per stale\n'
+  printf 'repository, scheduled or by hand; nothing merges without a human (TK-008).\n'
+}
+
+# ---------------------------------------------------------------- sweep
+# The scheduled fleet pass (TK-008), reachable by name rather than only by path. It has always
+# existed as scripts/fleet-sweep.sh, but a script is a location: the schedule had to name a
+# checkout directory, so moving or renaming the checkout silently stopped the sweep, and
+# `update --all` closed by pointing at a "scheduled sweep" that no command spelled. Going
+# through sct is the same indirection every other subcommand gets (G17) -- the crontab names
+# the tool, and the tool knows where it lives.
+#
+# The options are validated HERE and not left to the script, because the script read only $1 and
+# ignored everything else: `sct sweep --prepear` would have reported, printed nothing unusual,
+# prepared no branch, and exited 0. A flag that silently means its opposite is worse than one
+# that fails.
+cmd_sweep() {
+  local prepare=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help) sed -n '/^  sweep /,/^  adopt /p' "$0" | sed '$d'; return 0 ;;
+      --prepare) prepare=1; shift ;;
+      -*) sct_block "unknown option $1"; sct_note "sweep takes --prepare, or nothing"; return 2 ;;
+      *) sct_block "sweep takes no positional arguments (got '$1')"; return 2 ;;
+    esac
+  done
+  # Spelled out rather than passed through a variable: an empty unquoted expansion is how an
+  # argument list acquires a phantom entry, and this repository ships on bash 3.2, where the
+  # array form of the same trick fails under `set -u`.
+  if [ "$prepare" -eq 1 ]; then
+    bash "$SCT_HOME/scripts/fleet-sweep.sh" --prepare
+  else
+    bash "$SCT_HOME/scripts/fleet-sweep.sh"
+  fi
+}
+
+
+# ---------------------------------------------------------------- audit
+# Drift (G42) and fleet coverage (G43). Drift is the gap between what a repository DECLARES and
+# what it actually contains: a renamed directory, a path that no longer resolves, a skill
+# consumed with no manifest. It is detected here rather than discovered later by a tool that
+# quietly proceeded on a stale declaration.
+cmd_audit() {
+  [ "${1:-}" = "--all" ] && { shift; cmd_audit_all "$@"; return $?; }
+  local r; r="$(sct_root)" || return 2
+  local prof="$r/.claude/profile.yaml" findings=0
+
+  if [ ! -r "$prof" ]; then
+    sct_block "no repository profile: this repository is not covered"
+    sct_note "run 'sct init'"
+    return 1
+  fi
+  python3 "$SCT_HOME/scripts/validate.py" --schema "$SCT_HOME/schemas/repo-profile.schema.json" --file "$prof" --quiet || findings=$((findings+1))
+
+  # Declared paths must resolve. A profile pointing at a moved directory is worse than no
+  # profile: it reads as coverage.
+  local key val
+  for key in context.voice context.personas context.glossary context.fact_source; do
+    val="$(sct_yaml_get "$prof" "$key")"
+    [ -z "$val" ] && continue
+    case "$val" in core|byline|company) continue ;; esac        # named profiles, not paths
+    [ -e "$r/$val" ] || { sct_block "declares $key: $val, which does not exist"; findings=$((findings+1)); }
+  done
+  while IFS= read -r pth; do
+    pth="$(printf '%s' "$pth" | sed -E 's/^[[:space:]]*-[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$pth" ] || continue
+    [ -e "$r/$pth" ] || { sct_block "declares state path $pth, which does not exist"; findings=$((findings+1)); }
+    # local_only paths are gitignored and optional by definition: absent is the normal case.
+  done < <(awk '/^state:/{s=1;next} s&&/^[a-z]/{exit}
+                s&&/^[[:space:]]+local_only:/{skip=1;next} s&&/^[[:space:]]+[a-z_]+:/{skip=0}
+                s&&!skip&&/^[[:space:]]+-/{print}' "$prof" 2>/dev/null)
+
+  # Declared registers must resolve: a live path renamed without its declaration following reads
+  # as a register while pointing at nothing. An archive need not exist until the first move; once
+  # git tracks it, it must stay where the declaration derives it.
+  local regs rname rshape rlive rarch
+  if regs="$(python3 "$SCT_HOME/scripts/registers.py" paths --root "$r" 2>&1)"; then
+    while IFS=$'\t' read -r rname rshape rlive rarch; do
+      [ -n "$rname" ] || continue
+      [ -e "$r/$rlive" ] || { sct_block "declares register $rname at $rlive, which does not exist"; findings=$((findings+1)); }
+      if [ -n "$(git -C "$r" ls-files -- "$rarch")" ] && [ ! -e "$r/$rarch" ]; then
+        sct_block "register $rname's archive $rarch is tracked and missing"; findings=$((findings+1))
+      fi
+    done <<<"$regs"
+  else
+    sct_block "the registers declaration cannot be read: $regs"; findings=$((findings+1))
+  fi
+
+  # A skill consumed with no manifest is ungated configuration.
+  local m name
+  for m in "$r"/.claude/*.yaml; do
+    [ -e "$m" ] || continue
+    name="$(basename "$m" .yaml)"
+    # Declarations that belong to the toolkit itself, not to a skill.
+    case "$name" in profile|toolkit|env|docs-sync) continue ;; esac
+    [ -d "$SCT_HOME/skills/sc-$name" ] || sct_warn "manifest .claude/$name.yaml has no matching fleet skill (renamed, or project-local)"
+  done
+
+  # The tier must agree between the profile and git config: two sources, one truth.
+  local ptier gtier
+  ptier="$(sct_yaml_get "$prof" gitops.tier)"; gtier="$(git -C "$r" config --get gitops.tier || true)"
+  if [ -n "$gtier" ] && [ -n "$ptier" ] && [ "$ptier" != "$gtier" ]; then
+    sct_block "tier drift: profile says '$ptier', git config says '$gtier'"; findings=$((findings+1))
+  fi
+
+  [ "$findings" -eq 0 ] && printf 'audit: no drift\n'
+  [ "$findings" -gt 0 ] && return 1
+  return 0
+}
+
+cmd_audit_all() {
+  local reg="${CLAUDE_CONFIG_HOME:-$HOME/.claude}/config/gitops-tiers.json"
+  local fetch=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --fetch) fetch=1; shift ;;
+      -*) sct_block "unknown option $1"; return 2 ;;
+      *) sct_block "audit --all takes no positional arguments (got '$1')"; return 2 ;;
+    esac
+  done
+  [ -r "$reg" ] || { sct_block "no repository registry at $reg"; return 1; }
+  sct_need jq || return 2
+  # A REMOTE-TRACKING REF IS A CACHE, NOT THE REPOSITORY. Reading `origin/main` answers "what did
+  # this machine last download", which is the working-tree-versus-repository confusion one level
+  # out (TK-097, seventh instance). It bit within hours of the gates column shipping: a repository
+  # was reported `hooks only` while its default branch already carried a workflow this machine had
+  # not fetched. So the age of the cache is reported, and refreshing it is available and explicit.
+  # Not fetched by default, because a read-only audit that reaches the network fails on a train
+  # and gets skipped, and because `--fetch` writes refs, which "Read-only" must not do silently.
+  local oldest_fetch="" unfetched=0 now; now="$(date +%s)"
+  local total=0 covered=0 stale=0 hooks_only=0 ci_other=0
+  # THE NEWEST RELEASE IS THE REMOTE'S. On 2026-09-02 this reported seven repositories "behind
+  # v0.7.0" while v0.7.0 existed on one checkout and no remote, so no repository could vendor it.
+  # With --fetch the remote's tag list decides, a local-only tag is named as unpushed, and every
+  # pin below is judged against the remote's answer. Without --fetch the reading is this
+  # checkout's tags, and the summary line says so.
+  local release_src=" (this checkout's tags; --fetch reads the remote's)"
+  if [ "$fetch" -eq 1 ]; then
+    sct_home_git fetch --quiet --tags origin 2>/dev/null || sct_warn "the toolkit's remote could not be fetched"
+    local local_rel remote_rel
+    local_rel="$(sct_latest_release)"
+    if remote_rel="$(sct_remote_latest_release)" && [ -n "$remote_rel" ]; then
+      if [ -n "$local_rel" ] && [ "$local_rel" != "$remote_rel" ] &&
+         [ -z "$(sct_home_git ls-remote --tags --refs origin "refs/tags/$local_rel" 2>/dev/null)" ]; then
+        sct_warn "$local_rel exists in the toolkit checkout and not on its remote: it is not a release"
+        sct_note "push it (git push origin refs/tags/$local_rel) or delete it; it is not counted here"
+      fi
+      local SCT_LATEST_RELEASE="$remote_rel"; export SCT_LATEST_RELEASE
+      release_src=""
+    else
+      sct_warn "the toolkit's remote tags could not be read; the newest release below is this checkout's"
+    fi
+  fi
+  printf '%-40s %-8s %-9s %-11s %s\n' "REPOSITORY" "ADOPTED" "VERSION" "GATES" "STATE"
+  while IFS= read -r repo; do
+    repo="${repo/#\~/$HOME}"
+    [ -d "$repo/.git" ] || continue
+    total=$((total+1))
+    # Adoption is a property of the REPOSITORY, not of whatever branch happens to be checked
+    # out. Reading only the working tree reported every repository whose author was on a feature
+    # branch as "not covered", which is most of them most of the time: an accurate answer to a
+    # question nobody asked.
+    local ver state adopted where head_branch cand gates
+    # The default branch is the repository's answer to every question below, so resolve it once
+    # whatever the checkout is doing. A repository with no remote still has one, and reporting
+    # it as unadopted because it is not published would be the same class of wrong answer this
+    # fallback exists to fix.
+    head_branch=""
+    for cand in "$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)" \
+                origin/main origin/master main master; do
+      [ -n "$cand" ] || continue
+      git -C "$repo" rev-parse --verify --quiet "$cand" >/dev/null 2>&1 && { head_branch="$cand"; break; }
+    done
+    if [ -r "$repo/.claude/profile.yaml" ]; then
+      adopted=yes; where=""
+      ver="$(sct_yaml_get "$repo/.claude/toolkit.lock" version)"
+    else
+      if [ -n "$head_branch" ] && git -C "$repo" cat-file -e "$head_branch:.claude/profile.yaml" 2>/dev/null; then
+        adopted=yes; where=" (on $head_branch)"
+        ver="$(git -C "$repo" show "$head_branch:.claude/toolkit.lock" 2>/dev/null | awk -F': ' '/^version:/{print $2; exit}')"
+      else
+        adopted=no; where=""; ver=""
+      fi
+    fi
+    # ADOPTED IS NOT THE SAME AS GATED. Adoption vendors the gates and pins them; whether they
+    # ever RUN is a separate question, and for most of the fleet the answer is "only when a
+    # local hook fires". A push from a machine where core.hooksPath is not set is then
+    # completely ungated, and nothing reported that: this command measured whether a repository
+    # was adopted and stopped there, so the gap read as coverage (TK-095).
+    if [ "$fetch" -eq 1 ]; then
+      git -C "$repo" fetch --quiet origin 2>/dev/null || sct_warn "$(basename "$repo"): fetch failed; reading the cached refs"
+    fi
+    # Track the STALEST cache across the fleet: one un-fetched repository is enough to make the
+    # whole picture out of date, so the oldest answer is the honest headline.
+    local fh="$repo/.git/FETCH_HEAD" age=""
+    [ -f "$fh" ] && age="$(( now - $(date -r "$fh" +%s 2>/dev/null || echo "$now") ))"
+    if [ -n "$age" ]; then
+      [ -z "$oldest_fetch" ] && oldest_fetch="$age"
+      [ "$age" -gt "$oldest_fetch" ] 2>/dev/null && oldest_fetch="$age"
+    else
+      # A fresh clone writes no FETCH_HEAD, so the age is UNKNOWN rather than zero. Staying silent
+      # there would withhold the qualifier from the one case with no evidence at all behind it.
+      unfetched=$((unfetched+1))
+    fi
+    gates="$(sct_ci_gates "$repo" "$head_branch")"
+    if [ "$adopted" = yes ]; then
+      case "$gates" in
+        "hooks only") hooks_only=$((hooks_only+1)) ;;
+        "ci other")   ci_other=$((ci_other+1)) ;;
+      esac
+    fi
+    [ "$adopted" = no ] && gates="-"
+    [ "$adopted" = yes ] && covered=$((covered+1))
+    ver="${ver:--}"
+    # Classified against the newest RELEASE, not against main. While the toolkit is developed
+    # unreleased, main moves constantly and comparing against it marked every repository stale
+    # the moment anything merged. A signal that is always on is not a signal (TK-072).
+    if [ "$adopted" = no ]; then state="not covered"
+    elif [ "$ver" = "-" ]; then state="no lockfile"
+    else
+      state="$(sct_pin_state "$ver")"
+      case "$state" in behind*) stale=$((stale+1)) ;; esac
+    fi
+    printf '%-40s %-8s %-9s %-11s %s%s\n' "$(basename "$repo")" "$adopted" "$ver" "$gates" "$state" "$where"
+  done < <(jq -r '.repos | keys[]' "$reg" 2>/dev/null)
+  printf '\n%d repositories, %d covered, %d behind the newest release (%s)%s\n' \
+    "$total" "$covered" "$stale" "$(sct_latest_release)" "$release_src"
+  # Silent when clean (G26): this speaks only when an adopted repository's gates have no way to
+  # run off this machine.
+  # Say how old the picture is whenever it was not refreshed in this run. Silent after --fetch,
+  # because then the answer is live and there is nothing to qualify (G26).
+  if [ "$fetch" -eq 0 ]; then
+    if [ -n "$oldest_fetch" ] && [ "$unfetched" -eq 0 ]; then
+      printf 'Read from cached refs, the stalest fetched %s ago. Use --fetch for a live reading.\n' \
+        "$(sct_duration "$oldest_fetch")"
+    elif [ -n "$oldest_fetch" ]; then
+      printf 'Read from cached refs: stalest fetched %s ago, %d never fetched since cloning. Use --fetch for a live reading.\n' \
+        "$(sct_duration "$oldest_fetch")" "$unfetched"
+    else
+      printf 'Read from cached refs, never fetched since cloning. Use --fetch for a live reading.\n'
+    fi
+  fi
+  local ungated=$((hooks_only + ci_other))
+  if [ "$ungated" -gt 0 ]; then
+    sct_warn "$ungated adopted repository(ies) never run the vendored gates off this machine"
+    sct_note "$hooks_only with no workflows at all; $ci_other with CI that does not invoke .claude/toolkit."
+    sct_note "A push from a machine without core.hooksPath set is then ungated. Adoption pins the"
+    sct_note "gates; it cannot run them, and having CI is not the same as running them."
+  fi
+  # "Read-only" has to stay true. --fetch updates remote-tracking refs, which is a change to this
+  # checkout even though it touches no working file, so it says so rather than repeating a claim
+  # that would then be false.
+  if [ "$fetch" -eq 1 ]; then
+    printf 'Refreshed remote-tracking refs. No working file changed.\n'
+  else
+    printf 'Read-only. Nothing changed.\n'
+  fi
+  [ "$covered" -lt "$total" ] && return 1
+  return 0
+}
+
+
+# ---------------------------------------------------------------- adopt
+# Adopt the toolkit across every repository in a folder, in one command (Goal G40 at fleet
+# scale). Adoption is per repository, so doing it by hand across a projects folder is the kind
+# of chore that gets started and not finished, leaving half a fleet governed.
+#
+# Everything it does is REVERSIBLE and LOCAL: it writes a profile and a lockfile on a branch in
+# each repository and commits there. It never pushes, never merges, and never touches the
+# default branch, because adoption is still a change each repository's owner reviews (TK-008).
+#
+# It refuses more than it accepts, on purpose: a dirty tree, an exempt path, an already-adopted
+# repository and the toolkit itself are all skipped with a reason. A bulk operation that
+# silently does something unexpected in twenty repositories is worse than one that does nothing.
+cmd_adopt() {
+  local dir="" profile="gates" dry=0 force=0 include_exempt=0 allow_dirty=0 in_place=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --profile) profile="${2:-gates}"; shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      --force)   force=1; shift ;;
+      # An exemption is a deliberate policy decision recorded in the registry, so overriding it
+      # is a deliberate act too: it takes a flag, it is announced, and each override is named.
+      # Adoption still only DECLARES; it never attaches hooks or scanners to an exempt
+      # repository, so the exemption's actual protection is untouched.
+      --include-exempt) include_exempt=1; shift ;;
+      # Adoption works in a worktree, so a dirty tree is technically safe. The skip is a
+      # courtesy: uncommitted work means someone is mid-task, and a bulk command should not add
+      # branches around them. Overriding it is therefore deliberate and named, never a default.
+      --allow-dirty) allow_dirty=1; shift ;;
+      # Adopt in the repository's OWN checkout rather than a worktree. For a host whose hook
+      # container mounts only the working directory: a worktree's .git is a FILE pointing at the
+      # git common dir outside that mount, so git inside reports "not a git directory" (TK-061).
+      # A container is not enough reason on its own: the site, the host this was added for,
+      # mounts the common dir as HOST_GIT_COMMON_DIR since 2026-10-14, and its worktree needs
+      # only a .env, which the worktree path now makes from the tracked template (TK-129).
+      # Opt-in, refuses a dirty tree, and returns the checkout to where it was.
+      --in-place) in_place=1; shift ;;
+      -*) sct_block "unknown option $1"; return 2 ;;
+      *) dir="$1"; shift ;;
+    esac
+  done
+  [ -n "$dir" ] || dir="$(dirname "$SCT_HOME")"
+  dir="${dir/#\~/$HOME}"
+  [ -d "$dir" ] || { sct_block "not a directory: $dir"; return 2; }
+  case "$profile" in gates|full) ;; *) sct_block "unknown profile '$profile' (gates|full)"; return 2 ;; esac
+
+  # Exempt paths come from the registry when one is installed. Absent, only the obvious
+  # exclusions apply: a missing registry must not silently widen the blast radius.
+  local reg="${CLAUDE_CONFIG_HOME:-$HOME/.claude}/config/gitops-tiers.json"
+  local -a exempt=()
+  if [ -r "$reg" ] && sct_have jq; then
+    while IFS= read -r e; do exempt+=("${e/#\~/$HOME}"); done < <(jq -r '.exempt[]? // empty' "$reg" 2>/dev/null)
+  fi
+  # EXEMPTION IS A RECORDED DECISION, NEVER A LOCATION. A blanket `*/personal/*` case exempted
+  # anything placed in that directory without a decision being taken, and it inverted the
+  # posture of the one repository there that most argues for a stricter one: a personal-account
+  # repository holding engagement material. The registry has recorded that repository as
+  # `private` since 2026-08-27, with a note saying exactly this, and these hardcoded cases went
+  # on overriding it. `gitops/setup-gitops.sh` removed its copy and said so in a comment; three
+  # more survived here, which is why the 0.6.1 fleet refresh skipped a repository the registry
+  # says to refresh (TK-084).
+  # Both sides are resolved before comparing. A registry entry and a scanned path can spell the
+  # same repository differently (a symlinked parent, /var against /private/var on macOS), and a
+  # recorded exemption that fails to match is a repository adopted against a decision that said
+  # not to. Glob entries are compared unresolved as well, so a pattern still works.
+  is_exempt() {
+    local p="$1" e pr er
+    pr="$(cd "$p" 2>/dev/null && pwd -P)" || pr="$p"
+    for e in ${exempt[@]+"${exempt[@]}"}; do
+      case "$p" in $e) return 0 ;; esac
+      er="$(cd "$e" 2>/dev/null && pwd -P)" || er="$e"
+      case "$pr" in $er) return 0 ;; esac
+    done
+    return 1
+  }
+
+  printf 'adopting toolkit %s (profile=%s) across %s\n' "$(sct_vendor_version)" "$profile" "$dir"
+  [ "$dry" -eq 1 ] && printf 'DRY RUN: nothing will be written\n'
+  printf '\n%-42s %s\n' "REPOSITORY" "RESULT"
+
+  # Immediate children, plus one level deeper for grouped repositories (a folder that holds
+  # several client or topic repositories rather than being one itself). Two levels, not
+  # unlimited: a bulk write should never wander further than you can predict from the command.
+  local -a candidates=()
+  local child
+  # A single repository is a valid target. Without this, adopting one exempt repository would
+  # mean running --include-exempt across its whole parent folder and sweeping in every other
+  # exempt repository there, which is exactly the kind of over-broad bulk write this command is
+  # otherwise careful to avoid.
+  if [ -d "$dir/.git" ]; then
+    candidates=("$dir")
+    dir="$(dirname "$dir")"
+  else
+  for child in "$dir"/*; do
+    [ -d "$child" ] || continue
+    if [ -d "$child/.git" ]; then candidates+=("$child")
+    else
+      local grand
+      for grand in "$child"/*; do [ -d "$grand/.git" ] && candidates+=("$grand"); done
+    fi
+  done
+  fi
+
+  local adopted=0 skipped=0 failed=0 repo name
+  for repo in ${candidates[@]+"${candidates[@]}"}; do
+    name="${repo#"$dir"/}"
+    # Identity by REMOTE, not by path. A clone or a worktree of the toolkit is still the
+    # toolkit, and path equality misses that: a sweep run from a clone would happily vendor the
+    # toolkit into its own working copy (TK-070).
+    if [ "$repo" -ef "$SCT_HOME" ]; then printf '%-42s %s\n' "$name" "skipped: is the toolkit"; skipped=$((skipped+1)); continue; fi
+    local self_remote repo_remote
+    self_remote="$(sct_home_git remote get-url origin 2>/dev/null || true)"
+    repo_remote="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
+    if [ -n "$self_remote" ] && [ "$self_remote" = "$repo_remote" ]; then
+      printf '%-42s %s\n' "$name" "skipped: is the toolkit (same remote)"; skipped=$((skipped+1)); continue
+    fi
+    if is_exempt "$repo"; then
+      if [ "$include_exempt" -eq 0 ]; then
+        printf '%-42s %s\n' "$name" "skipped: exempt"; skipped=$((skipped+1)); continue
+      fi
+      printf '%-42s %s\n' "$name" "EXEMPT, adopting anyway (--include-exempt)"
+    fi
+    # Everything below this point reads remote-tracking refs: whether the repository is already
+    # adopted, and which commit the adoption branch forks from. `rev-parse` resolves whatever
+    # was last fetched, so without this a bulk run forks from stale copies of exactly the
+    # repositories nobody has touched recently. Any adoption that moved `.claude/toolkit.lock`,
+    # which every adoption does by definition, then makes the next one CONFLICT on arrival
+    # (issue #42). Forking from the default branch was already right (TK-049); forking from a
+    # stale copy of it was the remaining gap.
+    local fetched=no
+    if git -C "$repo" remote get-url origin >/dev/null 2>&1; then
+      git -C "$repo" fetch --quiet --prune origin 2>/dev/null && fetched=yes
+    else
+      fetched=no-remote
+    fi
+
+    # Adopted-ness is a property of the repository. Reading only the checkout would re-adopt a
+    # repository merely because its author is on a feature branch.
+    local already=no dcand
+    [ -r "$repo/.claude/profile.yaml" ] && already=yes
+    if [ "$already" = no ]; then
+      for dcand in "$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)" \
+                   origin/main origin/master main master; do
+        [ -n "$dcand" ] || continue
+        git -C "$repo" cat-file -e "$dcand:.claude/profile.yaml" 2>/dev/null && { already=yes; break; }
+      done
+    fi
+    if [ "$already" = yes ] && [ "$force" -eq 0 ]; then
+      printf '%-42s %s\n' "$name" "skipped: already adopted"; skipped=$((skipped+1)); continue
+    fi
+    if [ -n "$(git -C "$repo" status --porcelain)" ]; then
+      if [ "$allow_dirty" -eq 0 ]; then
+        printf '%-42s %s\n' "$name" "SKIPPED: uncommitted work, someone is mid-task"; skipped=$((skipped+1)); continue
+      fi
+      printf '%-42s %s\n' "$name" "uncommitted work present, proceeding (--allow-dirty)"
+    fi
+    # Check the branch BEFORE the dry-run return: a preview that says "would adopt" where the
+    # real run would refuse is a preview nobody can trust.
+    local branch_pre="chore/adopt-toolkit-$(sct_vendor_version)"
+    if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch_pre"; then
+      printf '%-42s %s\n' "$name" "SKIPPED: branch $branch_pre exists"; skipped=$((skipped+1)); continue
+    fi
+    if [ "$dry" -eq 1 ]; then printf '%-42s %s\n' "$name" "would adopt"; adopted=$((adopted+1)); continue; fi
+
+    # Work in a WORKTREE, never in the repository's own checkout. Switching a branch under a
+    # repository someone is working in is the exact failure the concurrency model exists to
+    # prevent, and a bulk operation would commit it across the whole fleet at once. The
+    # repository's HEAD, branch and working tree are left exactly as they were found.
+    local branch="chore/adopt-toolkit-$(sct_vendor_version)" cand
+    local wt="$repo--adopt-$(sct_vendor_version)"
+    if [ -e "$wt" ]; then printf '%-42s %s\n' "$name" "SKIPPED: $wt exists"; skipped=$((skipped+1)); continue; fi
+    # Fork from the DEFAULT branch, not from HEAD. `git worktree add -b` defaults to HEAD, so
+    # adopting a repository whose author is on a feature branch would carry that unrelated work
+    # into the adoption commit and its pull request (TK-049).
+    # In-place: the repository's own checkout, restored afterwards. Only for hosts whose hooks
+    # cannot see a worktree.
+    if [ "$in_place" -eq 1 ]; then
+      if [ -n "$(git -C "$repo" status --porcelain)" ]; then
+        printf '%-42s %s\n' "$name" "SKIPPED: --in-place refuses a dirty tree (it moves this checkout)"
+        skipped=$((skipped+1)); continue
+      fi
+      local orig; orig="$(git -C "$repo" rev-parse --abbrev-ref HEAD)"
+      if ! git -C "$repo" switch -q -c "$branch_pre" 2>/dev/null; then
+        printf '%-42s %s\n' "$name" "SKIPPED: could not create $branch_pre"; skipped=$((skipped+1)); continue
+      fi
+      local ok2=1
+      ( cd "$repo" && bash "$SCT_HOME/bin/sct" init >/dev/null 2>&1 && bash "$SCT_HOME/bin/sct" vendor --profile "$profile" >/dev/null 2>&1 ) || ok2=0
+      if [ "$ok2" -eq 1 ]; then
+        git -C "$repo" add -A >/dev/null 2>&1
+        if git -C "$repo" commit -q -m "$(bash "$SCT_HOME/scripts/adopt-message.sh" "$repo" "$profile" "$(sct_vendor_version)")" > "$repo/.sct-commit.log" 2>&1; then
+          rm -f "$repo/.sct-commit.log"
+          git -C "$repo" switch -q "$orig"
+          printf '%-42s %s\n' "$name" "adopted in place on $branch_pre (checkout returned to $orig)"
+          adopted=$((adopted+1))
+        else
+          local why2; why2="$(tr '\n' ' ' < "$repo/.sct-commit.log" 2>/dev/null | tail -c 130)"
+          git -C "$repo" reset -q --hard >/dev/null 2>&1; rm -f "$repo/.sct-commit.log"
+          git -C "$repo" switch -q "$orig"; git -C "$repo" branch -q -D "$branch_pre" 2>/dev/null || true
+          printf '%-42s %s\n' "$name" "FAILED: the repository refused the commit. $why2"
+          failed=$((failed+1))
+        fi
+      else
+        git -C "$repo" reset -q --hard >/dev/null 2>&1
+        git -C "$repo" switch -q "$orig"; git -C "$repo" branch -q -D "$branch_pre" 2>/dev/null || true
+        printf '%-42s %s\n' "$name" "FAILED: init or vendor errored, checkout restored to $orig"
+        failed=$((failed+1))
+      fi
+      continue
+    fi
+
+    local base=""
+    for cand in "$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)" \
+                origin/main origin/master main master; do
+      [ -n "$cand" ] || continue
+      git -C "$repo" rev-parse --verify --quiet "$cand" >/dev/null 2>&1 && { base="$cand"; break; }
+    done
+    # Falling through to a possibly stale ref without saying so is what makes this hard to
+    # spot: the run reports success and the conflict surfaces later, in the pull request.
+    if [ "$fetched" = no ]; then
+      printf '%-42s %s\n' "$name" "note: could not fetch origin; base ${base:-HEAD} is of unknown freshness"
+    fi
+    if ! git -C "$repo" worktree add -q -b "$branch" "$wt" ${base:+"$base"} 2>/dev/null; then
+      printf '%-42s %s\n' "$name" "SKIPPED: branch $branch exists"; skipped=$((skipped+1)); continue
+    fi
+    # A worktree holds only TRACKED files, and a repository's hooks may need ignored ones: the
+    # site's pre-commit runs in a container whose compose file reads .env. This copied the
+    # checkout's .env and .env.local here, which put the site's secrets in a second directory
+    # on every run. The worktree now gets the repository's tracked template, by the rule the
+    # sweep uses (TK-129), and a hook that needs the real values refuses the commit and says so.
+    local lf
+    while IFS= read -r lf; do
+      [ -n "$lf" ] && printf '%-42s %s\n' "$name" "note: $lf made from its tracked $lf.example in the worktree"
+    done <<< "$(sct_env_from_template "$wt")"
+
+    if ( cd "$wt" && bash "$SCT_HOME/bin/sct" init >/dev/null 2>&1 && bash "$SCT_HOME/bin/sct" vendor --profile "$profile" >/dev/null 2>&1 ); then
+      git -C "$wt" add -A >/dev/null 2>&1
+      if ! git -C "$wt" commit -q -m "$(bash "$SCT_HOME/scripts/adopt-message.sh" "$wt" "$profile" "$(sct_vendor_version)")" > "$wt/.sct-commit.log" 2>&1; then
+        # The commit's exit status is CHECKED. It was not, so a repository whose own hooks
+        # rejected the commit was reported as adopted with nothing committed: the worst kind of
+        # report, a confident one that is wrong (TK-053).
+        local why; why="$(tr '\n' ' ' < "$wt/.sct-commit.log" 2>/dev/null | tail -c 150)"
+        git -C "$repo" worktree remove --force "$wt" 2>/dev/null || true
+        git -C "$repo" branch -q -D "$branch" 2>/dev/null || true
+        printf '%-42s %s\n' "$name" "FAILED: the repository refused the commit. $why"
+        failed=$((failed+1)); continue
+      fi
+      local todos; todos="$(grep -c '^  - "' "$wt/.claude/profile.yaml" 2>/dev/null)" || todos=0
+      git -C "$repo" worktree remove --force "$wt" 2>/dev/null || true
+      printf '%-42s %s\n' "$name" "adopted on $branch (${todos} field(s) need you)"
+      adopted=$((adopted+1))
+    else
+      git -C "$repo" worktree remove --force "$wt" 2>/dev/null || true
+      git -C "$repo" branch -q -D "$branch" 2>/dev/null
+      printf '%-42s %s\n' "$name" "FAILED: init or vendor errored, repository left untouched"
+      failed=$((failed+1))
+    fi
+  done
+
+  printf '\n%d adopted, %d skipped, %d failed\n' "$adopted" "$skipped" "$failed"
+  if [ "$dry" -eq 0 ] && [ "$adopted" -gt 0 ]; then
+    printf 'Each is on its own branch, committed, not pushed. Review, resolve the todo fields,\n'
+    printf 'then open a pull request per repository.\n'
+  fi
+  [ "$failed" -gt 0 ] && return 1
+  return 0
+}
+
+
+# ---------------------------------------------------------------- session
+# Multi-session working, worktree model (Goal G25, TK-013 default).
+#
+# Several agent sessions work one repository at once. Without isolation they share one HEAD and
+# one working tree: a checkout in one session moves the ground under every other, and none of
+# them find out. A git worktree gives each session its own directory and its own branch, so the
+# failure cannot happen.
+#
+# THE LIMIT, STATED RATHER THAN DISCOVERED: worktrees cannot share UNCOMMITTED work. Sessions
+# co-writing the same documents need exactly that, which is why the shared-working-directory
+# model exists as the declared exception (profile `concurrency.model: shared`). This command
+# refuses to run there rather than pretending isolation is free.
+cmd_session() {
+  local r; r="$(sct_root)" || return 2
+  local model; model="$(sct_yaml_get "$r/.claude/profile.yaml" concurrency.model)"; model="${model:-worktree}"
+  local sub="${1:-list}"; shift || true
+
+  if [ "$model" != "worktree" ] && [ "$sub" != "list" ]; then
+    sct_block "this repository declares concurrency.model: $model"
+    sct_note "the worktree commands do not apply. See config/execution-doctrine.md and the"
+    sct_note "shared-working-directory model in docs/plans/queued-generalisations.md"
+    return 1
+  fi
+
+  local base; base="$(git -C "$r" rev-parse --git-common-dir)"
+  case "$base" in /*) ;; *) base="$r/$base" ;; esac
+  local reg="$base/sct-sessions"
+
+  case "$sub" in
+    start)
+      local name="${1:-}"
+      [ -n "$name" ] || { sct_block "session start needs a name (what this session is doing)"; return 2; }
+      # A SESSION BRANCH BECOMES A PULL REQUEST BRANCH, SO IT IS NAMED LIKE ONE.
+      #
+      # This used to produce `session/<slug>` unconditionally. `sc-open-pr` requires a
+      # conventional prefix from the repository's own `branch_prefixes`, so every session branch
+      # had to be renamed by hand before it could be proposed. Three were, in one evening. A
+      # convention that has to be worked around on every use is not a convention, and the rename
+      # is the moment a branch can silently acquire the wrong name.
+      #
+      # The prefix list is NOT restated here. It belongs to `.claude/open-pr.yaml`, which already
+      # owns it, and repositories differ: this one allows eleven types, another allows five.
+      # Hardcoding a second list is the drift `check-single-source.sh` exists to forbid.
+      local slug branch dir type rest prefixes
+      case "$name" in
+        */*) type="${name%%/*}"; rest="${name#*/}" ;;
+        # No type given. `chore` is the honest default for work not yet classified, and it is a
+        # conventional type everywhere, so the branch is proposable as it stands.
+        *)   type="chore";      rest="$name"
+             sct_note "no type given, so this branch is '$type/'. Name it '<type>/<what>' to choose." ;;
+      esac
+      slug="$(printf '%s' "$rest" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"
+      [ -n "$slug" ] || { sct_block "session name '$name' has no usable slug after the type"; return 2; }
+      prefixes="$(sed -n 's/^branch_prefixes:[[:space:]]*\[\(.*\)\].*/\1/p' "$r/.claude/open-pr.yaml" 2>/dev/null | tr -d ' ')"
+      [ -n "$prefixes" ] || prefixes="feat,fix,chore,docs,refactor,test,style,perf,build,ci,revert"
+      case ",$prefixes," in
+        *",$type,"*) ;;
+        *) sct_block "'$type' is not a branch prefix this repository allows"
+           sct_note "allowed: $(printf '%s' "$prefixes" | tr ',' ' ')"
+           sct_note "declared in .claude/open-pr.yaml, which sc-open-pr reads too"
+           return 2 ;;
+      esac
+      branch="$type/$slug"
+      dir="$(dirname "$r")/$(basename "$r")--$slug"
+      [ -e "$dir" ] && { sct_block "worktree already exists: $dir"; return 1; }
+      git -C "$r" worktree add -q -b "$branch" "$dir" 2>/dev/null || {
+        sct_block "could not create the worktree (branch $branch may already exist)"; return 1; }
+      mkdir -p "$reg"
+      printf 'name: %s\nbranch: %s\ndir: %s\nstarted: %s\n' \
+        "$name" "$branch" "$dir" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$reg/$slug"
+      printf 'session "%s"\n  branch %s\n  dir    %s\n\n' "$name" "$branch" "$dir"
+      printf 'Work there. Nothing you do in it can move this checkout.\n'
+      ;;
+    list)
+      printf 'concurrency model: %s\n\n' "$model"
+      if [ "$model" != "worktree" ]; then
+        printf 'This repository shares one working directory by declaration. Coordination is by\n'
+        printf 'claim and lease, not by isolation.\n'; return 0
+      fi
+      local any=0 f
+      for f in "$reg"/*; do
+        [ -e "$f" ] || continue
+        any=1
+        printf '  %-28s %s\n' "$(sct_yaml_get "$f" name)" "$(sct_yaml_get "$f" dir)"
+      done
+      [ "$any" -eq 0 ] && printf '  no sessions registered\n'
+      git -C "$r" worktree list 2>/dev/null | sed 's/^/  worktree: /'
+      ;;
+    end)
+      local name="${1:-}"
+      [ -n "$name" ] || { sct_block "session end needs the session name"; return 2; }
+      # ACCEPT WHAT `start` ACCEPTS. The registry is keyed on the slug, and `start` now takes a
+      # `<type>/<what>` name, so ending a session by the name it was started with must strip the
+      # type the same way. Without this, `session end fix/thing` looks for `fixthing` and reports
+      # a session that plainly exists as absent.
+      local slug; slug="$(printf '%s' "${name#*/}" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"
+      if [ ! -r "$reg/$slug" ]; then
+        # Also accept the untyped spelling, so a session started before this change still ends.
+        local alt; alt="$(printf '%s' "$name" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"
+        [ -r "$reg/$alt" ] && slug="$alt"
+      fi
+      [ -r "$reg/$slug" ] || { sct_block "no session registered as '$name'"; return 1; }
+      local dir; dir="$(sct_yaml_get "$reg/$slug" dir)"
+      if [ -d "$dir" ] && [ -n "$(git -C "$dir" status --porcelain 2>/dev/null)" ]; then
+        sct_block "$dir has uncommitted work"
+        sct_note "commit it or discard it deliberately; this command will not decide for you"
+        return 1
+      fi
+      git -C "$r" worktree remove "$dir" 2>/dev/null || git -C "$r" worktree prune
+      rm -f "$reg/$slug"
+      printf 'ended session "%s". The branch is kept.\n' "$name"
+      ;;
+    *) sct_block "unknown session command '$sub' (start|list|end)"; return 2 ;;
+  esac
+}
+
+
+# ---------------------------------------------------------------- resolve
+# Show what a setting resolves to, and WHICH LAYER answered (Goal G37).
+#
+# The precedence chain existed in the library and nothing exposed it, so "every resolution
+# records which layer answered" was a claim with no way to check it. A person debugging why a
+# gate behaves differently in two repositories needs the layer, not just the value: the same
+# value from a different layer is a different situation.
+cmd_resolve() {
+  local r; r="$(sct_root)" || return 2
+  local key="${1:-}"
+  if [ -z "$key" ]; then
+    sct_block "resolve needs a dotted key, for example gitops.tier or efficiency.review_loop_cap"
+    return 2
+  fi
+  local out
+  if out="$(sct_resolve "$key" "$r")"; then
+    printf '%s\n' "${out%%	*}"
+    sct_note "from: ${out##*	}"
+    return 0
+  fi
+  sct_block "$key resolves in no layer"
+  sct_note "checked, most specific first: repo local override, repo profile,"
+  sct_note "global instance config (skipped when the profile declares self_contained), vendored defaults"
+  return 1
+}
+
+cmd_forge() {
+  # `sct forge <owner/name>`: which authenticated account can see this repository. The point is
+  # the middle answer. A bare `gh api repos/o/n` returns the same 404 for "wrong account" and
+  # "does not exist", and reading that as absence has already produced a wrong tier and a wrong
+  # report (TK-082).
+  local slug="${1:-}"
+  if [ -z "$slug" ]; then
+    # With no argument, ask about the repository we are standing in.
+    local root remote
+    root="$(sct_root)" || { sct_block "not in a repository, and no <owner/name> given"; return 2; }
+    remote="$(git -C "$root" remote get-url origin 2>/dev/null || true)"
+    [ -n "$remote" ] || { sct_block "no origin remote, and no <owner/name> given"; return 2; }
+    slug="$(printf '%s' "$remote" | sed -E 's#\.git$##; s#.*[:/]([^/:]+/[^/]+)$#\1#')"
+  fi
+  bash "$SCT_HOME/scripts/forge-visibility.sh" "$slug"
+}
+
+# ---------------------------------------------------------------- dispatch
+# ---------------------------------------------------------------- ci
+# Hosted CI runs on the forge; this runs the same workflow here (TK-131, TK-132). --local is
+# required so the command never reads as if it had triggered hosted CI.
+cmd_ci() {
+  local args=() is_local=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --local) is_local=1; shift ;;
+      -h|--help) sed -n '/^  ci --local/,/^  version /p' "$0" | sed '$d'; return 0 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [ "$is_local" -eq 1 ] || { sct_block "sct ci runs the workflow locally only: pass --local"; return 2; }
+  python3 "$SCT_HOME/scripts/ci-local.py" ${args[@]+"${args[@]}"}
+}
+
+case "${1:-}" in
+  doctor)   shift; cmd_doctor "$@" ;;
+  init)     shift; cmd_init "$@" ;;
+  validate) shift; cmd_validate "$@" ;;
+  vendor)   shift; cmd_vendor "$@" ;;
+  update)   shift; cmd_update "$@" ;;
+  audit)    shift; cmd_audit "$@" ;;
+  sweep)    shift; cmd_sweep "$@" ;;
+  record)   shift; python3 "$SCT_HOME/scripts/run-record.py" "$@" ;;
+  resolve)  shift; cmd_resolve "$@" ;;
+  adopt)    shift; cmd_adopt "$@" ;;
+  exempt)   shift; cmd_exempt "$@" ;;
+  session)  shift; cmd_session "$@" ;;
+  identity) shift; bash "$SCT_HOME/hooks/identity-guard.sh" "$@" ;;
+  forge)    shift; cmd_forge "$@" ;;
+  release)  shift; bash "$SCT_HOME/scripts/release.sh" "$@" ;;
+  ci)       shift; cmd_ci "$@" ;;
+  ci-local) shift
+            sct_warn "\`sct ci-local\` is deprecated: use \`sct ci --local\` (removal: see CHANGELOG.md, Deprecated)"
+            python3 "$SCT_HOME/scripts/ci-local.py" "$@" ;;
+  registers) shift; cmd_registers "$@" ;;
+  version)  sct_version; printf '\n' ;;
+  -h|--help|help|"") usage ;;
+  *) printf 'sct: unknown command %s\n\n' "$1" >&2; usage >&2; exit 2 ;;
+esac

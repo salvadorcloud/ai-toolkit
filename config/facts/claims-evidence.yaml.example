@@ -1,0 +1,17 @@
+# Provenance for load-bearing claims. One entry per claim, one owner per claim.
+# Read by the NDA check (sc-nda-check, step 6), which matches a draft's figures against these.
+version: 1
+
+claims:
+  - id: EXAMPLE-001
+    entity: example_entity
+    claim_as_written: "The figure or statement exactly as it appears in a draft."
+    # internal | public | public-but-mischaracterised
+    provenance: internal
+    # range-everywhere | keep-exact | tracked-exception
+    action: range-everywhere
+    public_range: "tens of millions"
+    evidence: "Where it is proven: a document, a record, a named public source."
+    finding: "What checking it showed, if the wording misdescribes the figure."
+    verified: 2026-01-01
+    surfaces_currently_used: [cv, pitch]

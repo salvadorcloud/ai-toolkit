@@ -1,0 +1,35 @@
+# gitleaks configuration.
+#
+# Extends the default rule set rather than replacing it. A config that redefines
+# the rules is a config that silently loses every rule added upstream, and a
+# secret gate that quietly stops covering a provider is worse than no gate.
+[extend]
+useDefault = true
+
+# ---------------------------------------------------------------------------
+# One allowlist, for one specific and verifiable false positive.
+#
+# The default `atlassian-api-token` rule looks for a 24-character alphanumeric
+# run near the words atlassian, jira or confluence. Two Atlassian MCP TOOL NAMES
+# are exactly 24 characters long and contain those words:
+#
+#   searchJiraIssuesUsingJql        24 chars
+#   searchConfluenceUsingCql        24 chars
+#
+# They are public API identifiers, published by Atlassian, and they appear in
+# this repository's guard, its tests, its changelog and its documentation
+# because the guard's whole job is to name the tools it denies and the tools it
+# must keep allowing. They are not credentials and there is nothing to rotate.
+#
+# The allowlist is written as exact literal strings, not as a path or a file
+# exclusion, so it cannot grow into "do not scan the docs". A real Atlassian
+# token sitting on the next line of the same file is still caught.
+# ---------------------------------------------------------------------------
+[[rules]]
+id = "atlassian-api-token"
+[rules.allowlist]
+regexTarget = "match"
+regexes = [
+  '''searchJiraIssuesUsingJql''',
+  '''searchConfluenceUsingCql''',
+]

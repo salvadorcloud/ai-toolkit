@@ -1,0 +1,41 @@
+# Run records (Goal G58). Append-only: never edit or reorder, the point is
+# the trend. Shape of a run only, never its content.
+- run: '2026-08-28T00:24:02Z'
+  task: 'toolkit: host-compatibility fixes and adoption'
+  outcome: complete
+  work_unit: release
+  units: 6
+  tool_calls: 180
+  review_rounds:
+  - 1
+  - 1
+  - 2
+  - 1
+  - 1
+  - 3
+  rework: 2
+  pivots: 1
+  degraded_checks:
+  - 'branch protection: unavailable on this plan'
+  notes: four host-compatibility defects found by adopting, not by our CI
+- run: '2026-09-09T18:22:50Z'
+  task: 'guard: a declared route for governance publishing, and the skill behind it
+    (#137, #138)'
+  outcome: complete
+  work_unit: pull request
+  units: 2
+  tool_calls: 65
+  review_rounds:
+  - 2
+  - 2
+  rework: 2
+  pivots: 1
+  degraded_checks:
+  - 'check-version-bump: runs only against a synthetic fixture in tests/run.sh, never
+    the real repository, so a wrong VERSION reached main unchallenged'
+  - 'check-doc-sync in CI: origin/main is fetched at --depth=1, so the three-dot range
+    resolves no merge-base unless the branch sits on the tip; it fails closed for
+    infrastructure reasons'
+  notes: 'tool_calls transcript-inferred, not instrumented. Both units were called
+    done and then reopened by a base that moved: #136 squash-merged mid-run, then
+    #137 merged mid-run. Both rebases were forced by that, not by review.'

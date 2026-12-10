@@ -1,0 +1,130 @@
+# Instance manifest (TK-005, TK-020, Goal G24).
+#
+# The explicit inventory of files that are INSTANCE DATA, not toolkit. None of these is ever
+# committed here. Each ships a committed template; the real file lives in the private instance
+# overlay and is placed by `install.sh` or resolved at runtime.
+#
+# Explicit list, never a filename pattern. A pattern that is nearly right silently admits one
+# personal file into a publishable repository; a list fails loudly on anything it does not
+# classify, which is the correct direction to fail in.
+#
+# `sct validate --instance` checks: every entry has a template, every entry is gitignored, every
+# template has an entry, and no entry is tracked.
+
+version: 1
+
+instance:
+  - path: config/projects.json
+    template: config/projects.json.example
+    required: true
+    purpose: Canonical logical-name to path map for this machine's repositories.
+
+  - path: config/gitops-tiers.json
+    template: config/gitops-tiers.json.example
+    required: true
+    purpose: Per-repository gitops tier registry. Names real repositories, so instance-side.
+
+  - path: config/personas.md
+    template: config/personas.md.example
+    required: false
+    purpose: Audience personas the reviewer lenses read.
+
+  - path: config/secrets-registry.yaml
+    template: config/secrets-registry.yaml.example
+    required: false
+    purpose: Secret names, scopes, backends and rotation policy. Never values.
+
+  - path: config/facts/engagements.yaml
+    template: config/facts/engagements.yaml.example
+    required: false
+    purpose: Disclosure registry. Per entity, per surface. Confidential.
+
+  - path: config/facts/claims-evidence.yaml
+    template: config/facts/claims-evidence.yaml.example
+    required: false
+    purpose: Claims and the evidence supporting them.
+
+  - path: config/facts/obligations.yaml
+    template: config/facts/obligations.yaml.example
+    required: false
+    purpose: Contractual and regulatory obligations in force.
+
+  - path: config/facts/references.yaml
+    template: config/facts/references.yaml.example
+    required: false
+    purpose: Referees and reference material.
+
+  - path: config/voice/byline.md
+    template: config/voice/byline.md.example
+    required: false
+    purpose: The personal byline voice profile. Sits on top of config/voice/core.md.
+
+  - path: config/voice/company.md
+    template: config/voice/company.md.example
+    required: false
+    purpose: The company voice profile. Sits on top of config/voice/core.md.
+
+  - path: config/global-claude.md
+    template: config/global-claude.md.example
+    required: false
+    purpose: User-level CLAUDE.md installed to ~/.claude/CLAUDE.md.
+
+  # The user-level memory lives at the overlay root, not under config/. Declared at the path it
+  # actually occupies: an inventory that names a path nothing uses proves nothing (TK-076).
+  - path: CLAUDE.md
+    template: config/global-claude.md.example
+    required: false
+    purpose: User-level CLAUDE.md installed to the config home.
+
+  - path: config/lenses.md
+    template: config/lenses.md.example
+    required: false
+    purpose: The reviewer-lens catalogue this instance uses. Its remits reference real engagements.
+
+  - path: config/sensitive-tokens.txt
+    template: config/sensitive-tokens.txt.example
+    required: false
+    purpose: An explicit token list for the public-readiness gate, when the derived one is not enough.
+
+  # INSTANCE-BOUND TOOLS. Not toolkit, and not merely undeclared: each was deliberately excluded
+  # because its text is tied to one person or one engagement (TK-021, TK-023). Listing them here
+  # is what makes that exclusion checkable rather than remembered.
+  - path: skills/sc-network-pitch
+    template: null
+    required: false
+    purpose: Outreach drafting bound to one person's career record. Excluded from the toolkit.
+
+  - path: skills/sc-engagement-boundary-audit
+    template: null
+    required: false
+    purpose: A boundary audit bound to one client engagement. Excluded from the toolkit.
+
+  - path: agents/sc-pitch-reviewer.md
+    template: null
+    required: false
+    purpose: Pitch review bound to one person's record and client narratives. Excluded from the toolkit.
+
+  - path: skills/sc-secret-file-add
+    template: null
+    required: false
+    purpose: Moves a secret file into one machine's own store and password vault. Bound to that instance.
+
+  - path: skills/sc-secret-file-sync
+    template: null
+    required: false
+    purpose: Keeps that store and vault in step. Bound to the same instance.
+
+  - path: skills/sc-secret-file-scan
+    template: null
+    required: false
+    purpose: Finds secret files not yet in that store. Bound to the same instance.
+
+  - path: .claude/profile.local.yaml
+    template: .claude/profile.local.yaml.example
+    required: false
+    purpose: Per-checkout override of this repository's own profile. Machine-local, never committed.
+
+  - path: secrets/
+    template: null
+    required: false
+    purpose: The secret store itself. A versioned LOCATION whose contents never leave the machine.

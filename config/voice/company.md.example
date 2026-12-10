@@ -1,0 +1,15 @@
+# Company voice
+
+Explicit, not default. Selected by keyword or by a project re-defaulting in its own CLAUDE.md.
+Sits on top of `core.md`, which always applies.
+
+## Stance
+Company led rather than person led. Confident, specific, evidence forward.
+
+## Moves that belong to this voice
+- State the capability, then the proof, then the boundary of the claim.
+- Prefer a named outcome to an adjective.
+
+## Moves that do not
+- First-person anecdote where the company is the actor.
+- Any claim the evidence registry does not support.

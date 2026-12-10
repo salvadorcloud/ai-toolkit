@@ -1,0 +1,31 @@
+# sc-open-pr manifest for this repository.
+#
+# WHY THIS EXISTS, AND WHY LATE. Every pull request in this repository so far was opened with a
+# raw `gh pr create`, bypassing the skill that is supposed to open them. Nothing enforced the
+# declared workflow, so nothing followed it (TK-051).
+#
+# Without this file there are no pre-steps, so nothing kept the derived reference pages in step
+# with their sources before a PR. That did not go wrong only because the documentation gate runs
+# in CI and in the test suite, so drift would have failed the build. Enforcement after the fact
+# is not the same as the declared workflow, and relying on the second while claiming the first is
+# how a documented process quietly stops being real.
+version: 1
+
+default_branch: main
+branch_prefixes: [feat, fix, chore, docs, refactor, test, style, perf, build, ci, revert]
+
+pre_steps:
+  # Derived reference pages are generated from skills/ and agents/. Syncing them before branching
+  # means a change and its documentation ship in the same pull request, which is the rule the
+  # documentation standard states and the parity gate enforces.
+  - skill: sc-docs-sync
+    when: always
+    note: keep the skill and agent reference pages in lockstep with their sources.
+
+pre_pr_checks:
+  # The repository's own gate. Also wired as gitops.repocheck, so it runs on push either way;
+  # naming it here means a pull request cannot be opened on a state that has not passed it.
+  - bash tests/run.sh
+
+commit_trailer: |
+  Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>

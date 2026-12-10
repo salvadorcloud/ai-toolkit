@@ -1,0 +1,52 @@
+# Where sc-archive-chat routes what a session found, so nothing of value lives only in a
+# transcript. Without this file the skill has no authority to write anywhere, because every
+# destination would be a guess; it drops to --dry-run and says what is missing (TK-093).
+#
+# Only categories this repository genuinely has a home for are declared. A category with no entry
+# is unroutable, which is a true statement about this repository rather than a gap to paper over.
+version: 1
+
+delivery: pr                 # PR-only everywhere, per the universal GitOps rule
+gate: "bash tests/run.sh"    # the same command gitops.repocheck runs
+gate_timeout_s: 300
+
+concurrent_agents: true      # sessions share this checkout; attribute before judging
+
+scratch:                     # mine to clear when untracked; never foreign ones
+  - "*.orig"
+  - "*.rej"
+  - "*.bak"
+  - "docs/_sct-test-*.md"    # planted by the suite; a crashed run can leave one behind
+
+protected_paths:             # never staged, cleaned or reverted by the skill
+  - "secrets/**"
+  - ".claude/profile.local.yaml"
+
+destinations:
+  # Decisions and the reasoning behind them, including rejections. Append-only, ids frozen on
+  # landing (TK-091). This is the only durable home in this repository for why something was
+  # ruled out, which a tracker never records.
+  decision:   {register: decisions}   # a register declared in .claude/profile.yaml (TK-130)
+  deviation:  {register: decisions}
+
+  # Problems that exist and are not fixed here, so a clean-looking repository does not bury them.
+  finding:    {register: debt}
+  blocker:    {register: debt}
+
+  # Worthwhile work identified and deliberately not done yet, each with the trigger that would
+  # start it, so "not yet" stays a decision rather than becoming forgetting.
+  work:       {register: queue}
+  commitment: {register: queue}
+
+  # Questions belong with the person who can answer them, not in a file nobody reads.
+  question:   {external: true, create: never}
+
+# NOT declared, because this repository has no such home: `status` and `machinery`. Both are
+# therefore unroutable, and unroutable blocks. Declaring a plausible file for them would be the
+# invented destination the skill exists to refuse.
+unroutable: blocker
+
+post_route:                  # routing writes to docs/, so re-gate what routing touched.
+  - "bash scripts/check-docs.sh"          # the wrapper, not the checker: .claude/docs-sync.yaml
+  - "bash scripts/check-registers.sh"     #   owns the invocation, and it must not drift. Registers
+                                          #   hold only open work, advisory until its flip (TK-130)

@@ -1,0 +1,47 @@
+# Disclosure registry. CONFIDENTIAL: the real file never leaves the machine.
+# One entry per engagement entity, keyed by a short id. Per surface it says whether the entity
+# may be named, which descriptor stands in when it may not, and what form its metrics may take.
+# Read by the NDA check (sc-nda-check, steps 2 to 8) and, for a token list, by the
+# public-readiness gate.
+#
+# Surfaces: cv | pitch | site_context_a | site_context_b | book | linkedin | public |
+#           client_workspace
+# A surface an entry does not list is treated as the most restrictive. An entity absent from
+# this registry is treated as restricted, never as unrestricted.
+# client_workspace is a reply to the client inside its own tenant: only an entity that declares
+# it can be the tenant, and its own information may go back to it.
+version: 1
+
+entities:
+  example_entity:
+    name: Example Entity            # as a reader would write it; the gate scans for this
+    brands: [Example Brand]         # other names it trades under
+    strict: false                   # true: any narrowing pair is a blocker, naming needs consent
+    engagement:
+      role: "The role held, in general terms."
+      dates: 2025-01 - 2025-12
+    surfaces:
+      cv:             { naming: named, work_description: allowed, metrics: ranged, always_forbidden: enforced }
+      pitch:          { naming: named, work_description: allowed, metrics: ranged }
+      site_context_a: { naming: named, work_description: general-nature-only }
+      site_context_b: { naming: forbidden, descriptor: "a large regulated payments business", metrics: ranged }
+      book:           { naming: forbidden, descriptor: "a large regulated payments business", metrics: ranged }
+      linkedin:       { follow: site_context_b }
+      # public is not listed, so it is the most restrictive: not named, metrics ranged.
+    nda_refs:
+      # Canonical token and narrowing configs live in one repository and are referenced, never
+      # copied. Resolve the variable from the path registry.
+      forbidden_tokens: ${projects.example_project}/config/forbidden-tokens.json
+      narrowing: ${projects.example_project}/config/narrowing-descriptors.json
+    fact_source: ${paths.example_deep_path}/experience.md
+    metrics:
+      - id: example_metric
+        exact: "the internal figure; it is why this file never leaves the machine"
+        public_range: "tens of millions"
+    testimonials: []
+    consent_artifacts:
+      - id: example_consent
+        basis: "The clause or the written message that grants it."
+        grants: [cv, pitch]
+        covers: "Exactly what may be said, in the grantor's terms."
+        excludes: "What stays confidential all the same."

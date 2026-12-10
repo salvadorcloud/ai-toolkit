@@ -1,0 +1,24 @@
+# Contract requirements per engagement. Companion to engagements.yaml, keyed by the same ids.
+# Read by the NDA check (sc-nda-check, step 4 and step 6). CONFIDENTIAL: never leaves the machine.
+version: 1
+
+engagements:
+  example_entity:
+    review_status: { state: reviewed, date: 2026-01-01 }
+    contracts:
+      - "NDA, the two parties, the date. Held where the signed copy lives, not copied here."
+    protected_parties: [Example Entity Ltd]
+    confidentiality_duration: "How long the duty runs, and from when."
+    # permitted | permitted-low-risk | forbidden-pending-consent
+    naming_verdict: permitted
+    existence_confidential: false     # true: the engagement's existence is itself confidential
+    agreements_confidential: true
+    derived_info_covered: true        # true: analysis derived from their information is covered too
+    publicity_clause: "What the contract says about naming and publicity, in plain words."
+    governing_law: "Jurisdiction"
+    tracked_exceptions:
+      # A claim knowingly kept in exact form, and the only surfaces it is allowed on.
+      - claim: example_metric
+        scope: [cv]
+        basis: "Why it is retained, and who decided."
+    notes: "What the instrument actually restricts, in plain words."

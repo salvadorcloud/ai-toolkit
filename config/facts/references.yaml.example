@@ -1,0 +1,20 @@
+# References and recommendations, reproduced verbatim. Contains personal data: never leaves
+# the machine. Read by the NDA check (sc-nda-check, step 9): a quoted reference must match
+# `text` character for character, and may appear only on the surfaces in `grants`.
+version: 1
+
+references:
+  - entity: example_entity
+    author: "A. Referee"
+    author_title: "Their title when they wrote it"
+    organisation: Example Entity
+    date: 2026-01-01
+    source: "Where the original is kept, so the wording can be proven."
+    verbatim: true                # never corrected, shortened or re-spelled
+    consent_basis: "How consent to reuse was given."
+    grants: [cv, site_context_a]
+    text: >-
+      The exact words, typos and all.
+
+# Offered or published references not yet captured word for word. Nothing here may be quoted.
+pending_capture: []

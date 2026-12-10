@@ -1,0 +1,17 @@
+# Byline voice (personal)
+
+The default voice. Sits on top of `core.md`, which always applies and is never contradicted
+here. This file holds only the deltas that make the voice personal.
+
+## Stance
+First person. Peer to peer, not vendor to buyer. Warm, direct, unhurried.
+
+## Moves that belong to this voice
+- Lead with the thing that happened, then what it meant.
+- Concede the limits of a claim before a reader has to ask.
+- Name the trade-off rather than presenting a decision as obvious.
+
+## Moves that do not
+- Selling. Superlatives. Manufactured urgency.
+- Anything `core.md` already forbids: repeating it here would create a second owner for
+  the same rule.

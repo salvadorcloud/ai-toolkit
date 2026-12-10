@@ -1,0 +1,383 @@
+schema: 1
+max_age_days: 30
+documents:
+- slug: eu-ai-act
+  title: Regulation (EU) 2024/1689 — Artificial Intelligence Act
+  jurisdiction: EU
+  regime: EU AI Act
+  official_page: https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng
+  note: The consolidated version (2024-07-12) is identical to the OJ-published text — EUR-Lex publishes
+    no separate consolidated PDF — so the adopted file is the in-force text.
+  artifacts:
+  - kind: adopted
+    path: eu-ai-act/CELEX_32024R1689_EN.pdf
+    method: eu-cellar
+    celex: 32024R1689
+    as_of: '2024-07-12'
+    preferred: true
+    sha256: bba630444b3278e881066774002a1d7824308934f49ccfa203e65be43692f55e
+    pages: 144
+    last_checked: '2026-06-12'
+- slug: eu-gdpr
+  title: Regulation (EU) 2016/679 — General Data Protection Regulation (EU GDPR)
+  jurisdiction: EU
+  regime: EU GDPR
+  official_page: https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng
+  artifacts:
+  - kind: adopted
+    path: eu-gdpr/CELEX_32016R0679_EN.pdf
+    method: eu-eurlex
+    celex: 32016R0679
+    as_of: '2016-05-04'
+    sha256: bd84e63f5b622b739a83389afc3b30d240f792bb88d8eb03a816c9a82b0c2499
+    pages: 88
+    last_checked: '2026-06-12'
+  - kind: consolidated
+    path: eu-gdpr/CELEX_02016R0679_20160504_EN.pdf
+    method: eu-eurlex
+    celex: 02016R0679-20160504
+    as_of: '2016-05-04'
+    preferred: true
+    sha256: 18e6c90c505143021c086d72fb93ac898ba2e078e2f1b8236e8ce2ff237c052c
+    pages: 78
+    last_checked: '2026-06-12'
+- slug: dora
+  title: Regulation (EU) 2022/2554 — Digital Operational Resilience Act (DORA)
+  jurisdiction: EU
+  regime: DORA
+  official_page: https://eur-lex.europa.eu/eli/reg/2022/2554/oj/eng
+  note: The consolidated version (2022-12-27) is identical to the OJ-published text — no separate consolidated
+    PDF — so the adopted file is the in-force text.
+  artifacts:
+  - kind: adopted
+    path: dora/CELEX_32022R2554_EN.pdf
+    method: eu-cellar
+    celex: 32022R2554
+    as_of: '2022-12-27'
+    preferred: true
+    sha256: 85307f9e2a0409826dd0f54489645935816d16e929f0db4db3ef15badd11d38c
+    pages: 79
+    last_checked: '2026-06-12'
+- slug: nis2
+  title: Directive (EU) 2022/2555 — NIS2 Directive
+  jurisdiction: EU
+  regime: NIS2
+  official_page: https://eur-lex.europa.eu/eli/dir/2022/2555/oj/eng
+  artifacts:
+  - kind: adopted
+    path: nis2/CELEX_32022L2555_EN.pdf
+    method: eu-cellar
+    celex: 32022L2555
+    as_of: '2022-12-27'
+    sha256: 20d29e9c5300ae1095530996f04731311bf82bb7d4d6a7a0102cd0f075755cf3
+    pages: 73
+    last_checked: '2026-06-12'
+  - kind: consolidated
+    path: nis2/CELEX_02022L2555_20221227_EN.pdf
+    method: eu-eurlex
+    celex: 02022L2555-20221227
+    as_of: '2022-12-27'
+    preferred: true
+    sha256: dd11e6e72dca6d3b8b9619a1fece379d48526022ddda6cb93496eeba67ac0248
+    pages: 61
+    last_checked: '2026-06-12'
+- slug: cyber-resilience-act
+  title: Regulation (EU) 2024/2847 — Cyber Resilience Act
+  jurisdiction: EU
+  regime: Cyber Resilience Act
+  official_page: https://eur-lex.europa.eu/eli/reg/2024/2847/oj/eng
+  artifacts:
+  - kind: adopted
+    path: cyber-resilience-act/CELEX_32024R2847_EN.pdf
+    method: eu-eurlex
+    celex: 32024R2847
+    as_of: '2024-11-20'
+    sha256: e3ecaabddf6e321fa04097d15dfcccc7309d0fe5896240ab7625a27d74ab1b0a
+    pages: 81
+    last_checked: '2026-06-12'
+  - kind: consolidated
+    path: cyber-resilience-act/CELEX_02024R2847_20241120_EN.pdf
+    method: eu-eurlex
+    celex: 02024R2847-20241120
+    as_of: '2024-11-20'
+    preferred: true
+    sha256: b72428a6133baef95ce09a05885532b480029796aecf6e90e9ab0790c72fbd72
+    pages: 90
+    last_checked: '2026-06-12'
+- slug: uk-gdpr
+  title: Regulation (EU) 2016/679 as assimilated into UK law (UK GDPR)
+  jurisdiction: UK
+  regime: UK GDPR
+  official_page: https://www.legislation.gov.uk/eur/2016/679/contents
+  note: legislation.gov.uk "latest available (revised)" text. Amended by the Data (Use and Access) Act
+    2025 (Part 5 in force 5 Feb 2026); further DUAA provisions phase in through 2026 — expect outstanding/prospective
+    changes.
+  artifacts:
+  - kind: consolidated
+    path: uk-gdpr/uk_gdpr_eur_2016_679.pdf
+    method: uk-legislation
+    url: https://www.legislation.gov.uk/eur/2016/679/data.pdf
+    as_of: '2026-06-03'
+    preferred: true
+    sha256: fb429ab88c4b7dfd4f8f84bfdcff441a2ff6866b1f6c63d4be14fe3464cb2e6f
+    pages: 149
+    last_checked: '2026-06-12'
+- slug: dpa-2018
+  title: Data Protection Act 2018 (c. 12)
+  jurisdiction: UK
+  regime: UK DPA 2018
+  official_page: https://www.legislation.gov.uk/ukpga/2018/12/contents
+  note: legislation.gov.uk "latest available (revised)" text; contains prospective provisions. Amended
+    by the Data (Use and Access) Act 2025 — verify outstanding changes.
+  artifacts:
+  - kind: consolidated
+    path: dpa-2018/dpa_2018_ukpga_2018_12.pdf
+    method: uk-legislation
+    url: https://www.legislation.gov.uk/ukpga/2018/12/data.pdf
+    as_of: '2026-05-12'
+    preferred: true
+    sha256: 1f2602dbd2fb0390d4d6a5a496a15e442b474d192cffb314b044e865c62ce114
+    pages: 520
+    last_checked: '2026-06-12'
+- slug: uk-nis
+  title: The Network and Information Systems Regulations 2018 (SI 2018/506)
+  jurisdiction: UK
+  regime: UK NIS
+  official_page: https://www.legislation.gov.uk/uksi/2018/506/contents
+  note: legislation.gov.uk "latest available (revised)" text. Implemented the EU NIS Directive (Directive
+    (EU) 2016/1148) in UK law; retained/assimilated post-EU-exit and amended (e.g. by SI 2020/1245). Verify
+    outstanding effects at build time. Added to the mirror 2026-06-08 from legislation.gov.uk; run scripts/update-regulatory-sources.py
+    --stamp to populate sha256/pages.
+  artifacts:
+  - kind: consolidated
+    path: uk-nis/uk_nis_2018_uksi_2018_506.pdf
+    method: uk-legislation
+    url: https://www.legislation.gov.uk/uksi/2018/506/data.pdf
+    as_of: '2026-06-08'
+    preferred: true
+    last_checked: '2026-06-12'
+    sha256: 062fb7602f1a4357a47c0af1021562341cc930fb37b3ba0816479bf60679bbed
+    pages: 57
+- slug: pecr
+  title: Privacy and Electronic Communications (EC Directive) Regulations 2003 (SI 2003/2426)
+  jurisdiction: UK
+  regime: PECR
+  official_page: https://www.legislation.gov.uk/uksi/2003/2426/contents
+  note: legislation.gov.uk reports no known outstanding effects as of retrieval. PECR is amended by the
+    Data (Use and Access) Act 2025 (e.g. PECR breach notification) — recheck.
+  artifacts:
+  - kind: consolidated
+    path: pecr/pecr_2003_uksi_2003_2426.pdf
+    method: uk-legislation
+    url: https://www.legislation.gov.uk/uksi/2003/2426/data.pdf
+    as_of: '2026-06-08'
+    preferred: true
+    sha256: a9e45306337ed8f7a3658169d50a7cf21f7711147fcbe05b6cd8bf2fbf18deb3
+    pages: 47
+    last_checked: '2026-06-12'
+- slug: dora-rts-incident-reporting
+  title: Commission Delegated Regulation (EU) 2025/301 — DORA RTS on the content and time limits for major
+    ICT-related incident reporting (under DORA Art. 20)
+  jurisdiction: EU
+  regime: DORA RTS/ITS
+  official_page: https://eur-lex.europa.eu/eli/reg_del/2025/301/oj/eng
+  note: Adopted 23 Oct 2024, OJ L 2025/301 of 20.2.2025. Art. 5 sets the reporting time limits (initial
+    4h/24h; intermediate 72h; final 1 month). Not headlessly fetchable (EUR-Lex WAF) — mirrored 2026-06-09
+    via a connected browser, in-page fetch with credentials. Re-verify via browser if refreshed.
+  artifacts:
+  - kind: adopted
+    path: dora-rts-incident-reporting/CELEX_32025R0301_EN.pdf
+    method: eu-eurlex
+    celex: 32025R0301
+    as_of: '2025-02-20'
+    preferred: true
+    last_checked: '2026-06-12'
+    sha256: 47a209a9f73e228e85e1dad2934d917d5791629fc98add06fc6fda0acb872dbf
+    pages: 5
+- slug: dora-its-incident-reporting
+  title: Commission Implementing Regulation (EU) 2025/302 — DORA ITS on the standard forms, templates
+    and procedures for major ICT-related incident reporting (under DORA Art. 20)
+  jurisdiction: EU
+  regime: DORA RTS/ITS
+  official_page: https://eur-lex.europa.eu/eli/reg_impl/2025/302/oj/eng
+  note: Adopted 23 Oct 2024, OJ L 2025/302 of 20.2.2025. Companion ITS to Reg. (EU) 2025/301. Mirrored
+    2026-06-09 via a connected browser (EUR-Lex WAF blocks headless fetch).
+  artifacts:
+  - kind: adopted
+    path: dora-its-incident-reporting/CELEX_32025R0302_EN.pdf
+    method: eu-eurlex
+    celex: 32025R0302
+    as_of: '2025-02-20'
+    preferred: true
+    last_checked: '2026-06-12'
+    sha256: 37ec431c7a11b8b30b39d1c1f0d95c39539d1c1e7236301ee3b06bb229ff009c
+    pages: 44
+- slug: dora-rts-tlpt
+  title: Commission Delegated Regulation (EU) 2025/1190 — DORA RTS on threat-led penetration testing (TLPT;
+    TIBER-EU aligned; under DORA Art. 26(11))
+  jurisdiction: EU
+  regime: DORA RTS/ITS
+  official_page: https://eur-lex.europa.eu/eli/reg_del/2025/1190/oj/eng
+  note: Adopted 13 Feb 2025, OJ L 2025/1190 of 18.6.2025. Specifies TLPT scope, methodology, phases, tester
+    qualification and mutual recognition. Mirrored 2026-06-09 via a connected browser (EUR-Lex WAF blocks
+    headless fetch).
+  artifacts:
+  - kind: adopted
+    path: dora-rts-tlpt/CELEX_32025R1190_EN.pdf
+    method: eu-eurlex
+    celex: 32025R1190
+    as_of: '2025-06-18'
+    preferred: true
+    last_checked: '2026-06-12'
+    sha256: bcb4546c14e7c7621f563ae283dc142225fe2d80b6a7dd5dcdae442516607fb9
+    pages: 29
+- slug: dora-its-register
+  title: Commission Implementing Regulation (EU) 2024/2956 — DORA ITS establishing the templates for the
+    register of information on ICT third-party arrangements (under DORA Art. 28(9))
+  jurisdiction: EU
+  regime: DORA RTS/ITS
+  official_page: https://eur-lex.europa.eu/eli/reg_impl/2024/2956/oj/eng
+  note: Adopted 29 Nov 2024, OJ L 2024/2956 of 2.12.2024. Specifies the register-of-information templates.
+    Mirrored 2026-06-09 via a connected browser (EUR-Lex WAF blocks headless fetch).
+  artifacts:
+  - kind: adopted
+    path: dora-its-register/CELEX_32024R2956_EN.pdf
+    method: eu-eurlex
+    celex: 32024R2956
+    as_of: '2024-12-02'
+    preferred: true
+    last_checked: '2026-06-12'
+    sha256: 4ffa3dd7c22ac10e1e4bdaf45cf067bcd7fd12dc1603cc0bd7fd63499b037050
+    pages: 43
+- slug: dora-rts-ict-risk
+  title: Commission Delegated Regulation (EU) 2024/1774 — DORA RTS specifying ICT risk-management tools,
+    methods, processes and policies and the simplified framework (under DORA Arts. 15 & 16)
+  jurisdiction: EU
+  regime: DORA RTS/ITS
+  official_page: https://eur-lex.europa.eu/eli/reg_del/2024/1774/oj/eng
+  note: Adopted 13 Mar 2024, OJ L 2024/1774 of 25.6.2024. Fetchable headlessly from the EU cellar. Mirrored
+    2026-06-09.
+  artifacts:
+  - kind: adopted
+    path: dora-rts-ict-risk/CELEX_32024R1774_EN.pdf
+    method: eu-cellar
+    celex: 32024R1774
+    as_of: '2024-06-25'
+    preferred: true
+    last_checked: '2026-06-12'
+    sha256: 0643fbe55849bea1800066ce0da2996339eca57d0d183f52269b536f9ce3ffff
+    pages: 37
+- slug: mica
+  title: Regulation (EU) 2023/1114 — Markets in Crypto-Assets Regulation (MiCA)
+  jurisdiction: EU
+  regime: MiCA
+  official_page: https://eur-lex.europa.eu/eli/reg/2023/1114/oj/eng
+  note: The text as published in OJ L 150 of 9.6.2023. Art. 149 sets application from 30 December 2024,
+    with Titles III and IV from 30 June 2024. Later corrigenda and any consolidated version are not
+    mirrored; confirm against the official page where a passage may have been corrected. Art. 68
+    cross-refers to Regulation (EU) 2022/2554 (DORA) for ICT systems and security.
+  artifacts:
+  - kind: adopted
+    path: mica/CELEX_32023R1114_EN.pdf
+    method: eu-cellar
+    celex: 32023R1114
+    as_of: '2023-06-09'
+    preferred: true
+    sha256: 491a2f0014d56ffb33289f91229d21fae3bc783457eedeff0c48f06dbb06d731
+    pages: 166
+    last_checked: '2026-10-02'
+- slug: pra-ss1-23
+  title: PRA Supervisory Statement SS1/23 — Model risk management principles for banks
+  jurisdiction: UK
+  regime: FCA/PRA
+  official_page: https://www.bankofengland.co.uk/prudential-regulation/publication/2023/may/model-risk-management-principles-for-banks-ss
+  note: Bank of England / PRA supervisory statement. Published 17 May 2023; policy in effect from 17 May
+    2024 (para 1.5). Five MRM principles; applies to UK-incorporated banks, building societies and PRA-designated
+    investment firms (credit unions, insurers/reinsurers out of scope); model definition (para 2.4) is
+    technique-neutral and covers ML/AI models by definition though the SS does not name "AI" or "machine
+    learning" expressly. An updated SS1/23 version was published April 2026 (https://www.bankofengland.co.uk/-/media/boe/files/prudential-regulation/supervisory-statement/2026/liaf0126app5.pdf)
+    — verify currency at reliance. Fetched via connected browser (bankofengland.co.uk 403s headless);
+    run scripts/update-regulatory-sources.py --stamp to populate sha256/pages.
+  artifacts:
+  - kind: adopted
+    path: pra-ss1-23/ss123-2023-05.pdf
+    method: browser
+    url: https://www.bankofengland.co.uk/-/media/boe/files/prudential-regulation/supervisory-statement/2023/ss123.pdf
+    as_of: '2023-05-17'
+    preferred: true
+    sha256: 6165a8ba699e9c7ffb6a693711f6a07b555021aa823e1a79582d9bc2e8052de7
+    pages: 30
+    last_checked: '2026-06-12'
+- slug: nydfs-500
+  title: 23 NYCRR Part 500 — Cybersecurity Requirements for Financial Services Companies (NYDFS), Second
+    Amendment
+  jurisdiction: US-NY
+  regime: NYDFS Part 500
+  official_page: https://www.dfs.ny.gov/industry_guidance/cybersecurity/23_nycrr_part_500
+  note: New York Department of Financial Services. Second Amendment adopted 1 Nov 2023 (phased compliance
+    transition periods thereafter); §500.17(a)(1) 72-hour superintendent notification; §500.21(b) effective
+    1 Nov 2023. Hand-placed from the official dfs.ny.gov PDF (the CDN serves PDFs to browsers; a contact
+    User-Agent is required); run scripts/update-regulatory-sources.py --stamp to populate sha256/pages.
+  artifacts:
+  - kind: amendment
+    path: nydfs-500/nydfs_23nycrr500_2nd_amendment_20231101.pdf
+    method: manual
+    url: https://www.dfs.ny.gov/system/files/documents/2023/12/rf23_nycrr_part_500_amend02_20231101.pdf
+    as_of: '2023-11-01'
+    preferred: true
+    sha256: 37048892193449b01eff33de7c2370dc77ffa76c51ac3ddff7670f5e57c7da81
+    last_checked: '2026-06-12'
+- slug: sec-cyber-disclosure
+  title: SEC Final Rule — Cybersecurity Risk Management, Strategy, Governance, and Incident Disclosure
+    (Release Nos. 33-11216; 34-97989)
+  jurisdiction: US
+  regime: SEC cyber disclosure
+  official_page: https://www.sec.gov/rules/final/2023/33-11216.pdf
+  note: US Securities and Exchange Commission. Adopted 26 Jul 2023; Regulation S-K Item 106 + Form 8-K
+    Item 1.05 (four-business-day material-incident disclosure). Federal Register cite 88 FR 51896. sec.gov
+    serves the PDF only to a User-Agent carrying contact details (per SEC access policy); the Federal
+    Register entry is the alternative fetchable primary. Hand-placed from the sec.gov release; run --stamp
+    to populate sha256/pages.
+  artifacts:
+  - kind: adopted
+    path: sec-cyber-disclosure/sec_33-11216_cyber_disclosure.pdf
+    method: manual
+    url: https://www.sec.gov/files/rules/final/2023/33-11216.pdf
+    as_of: '2023-07-26'
+    preferred: true
+    sha256: 1900e0c066715f4b53671145d5f2872baa7c20281181c8a9935359f11d9827d5
+    last_checked: '2026-06-12'
+- slug: colorado-ai-act
+  title: Colorado AI Act — Senate Bill 24-205 (Consumer Protections in Interactions with Artificial Intelligence
+    Systems), as amended
+  jurisdiction: US-CO
+  regime: Colorado AI Act
+  official_page: https://leg.colorado.gov/bills/sb24-205
+  note: Colorado General Assembly. SB24-205 enacted 17 May 2024 (adds CRS part 17 to art. 1 of title 6;
+    developer/deployer duties for high-risk AI systems). Effective date moved from 1 Feb 2026 to 30 Jun
+    2026 by SB25B-004 (https://leg.colorado.gov/bills/sb25b-004); further amendments proposed in SB26-189
+    (https://leg.colorado.gov/bills/sb26-189) — FAST-MOVING, re-verify the effective date at reliance.
+    Mirrored artifact is the enacted SB24-205 text; run --stamp to populate sha256/pages.
+  artifacts:
+  - kind: enacted
+    path: colorado-ai-act/colorado_sb24-205_enacted.pdf
+    method: manual
+    url: https://leg.colorado.gov/bill_files/47770/download
+    as_of: '2024-05-17'
+    preferred: true
+    sha256: 78e005452a2a05176618c4b84f2b772d14b47eb1b8e556414a40fe49fae98d77
+    pages: 26
+    last_checked: '2026-06-12'
+- slug: ccpa-cpra
+  title: California Consumer Privacy Act (CCPA), as amended by the California Privacy Rights Act (CPRA),
+    Cal. Civ. Code §§ 1798.100 et seq.
+  jurisdiction: US-CA
+  regime: CCPA/CPRA
+  official_page: https://leginfo.legislature.ca.gov/faces/codes_displayText.xhtml?lawCode=CIV&division=3.&title=1.81.5.
+  note: 'Reference-only entry: the canonical form is the California Civil Code (HTML on leginfo.legislature.ca.gov),
+    not a single official PDF, so no binary is mirrored. Load-bearing sections: § 1798.185(a)(15) (rulemaking
+    directive on automated decision-making technology / profiling) — https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CIV&sectionNum=1798.185.
+    ; § 1798.140 (definitions) — codes_displaySection.xhtml?lawCode=CIV&sectionNum=1798.140. The CPPA''s
+    finalised ADMT/risk-assessment/cybersecurity-audit regulations (announced 22 Sep 2025) live at https://cppa.ca.gov/regulations/
+    — FAST-MOVING, re-verify at reliance.'
+  artifacts: []

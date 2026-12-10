@@ -1,0 +1,197 @@
+name: gates
+
+# Every gate this repository publishes, run against this repository. If the standards cannot
+# survive being applied to the standards repository, they are wrong (Goal G8).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, so a gate that rots is found before it is needed.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned by SHA, never by tag: a tag is mutable and a mutable dependency in a security
+      # gate is not a gate. Dependabot proposes the bumps.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Dependency and environment check
+        run: bash bin/sct doctor
+
+      - name: Guard tests
+        run: bash tests/run.sh
+
+      - name: Documentation gate
+        run: bash scripts/check-docs.sh
+
+      - name: Declaration validation
+        run: |
+          python3 scripts/validate.py --instance
+          python3 scripts/validate.py --schema schemas/repo-profile.schema.json --file .claude/profile.yaml
+
+      # Every path finding blocks here: this repository's count is zero and stays there (TK-120).
+      - name: Hardcoding and placement linter
+        run: bash gitops/lib/check-hardcoding.sh --root . --paths-block
+
+      # The sensitive-token list is never committed here: it would leak precisely what it
+      # exists to protect. CI reads it from a repository secret. Without the secret the scan
+      # cannot run, and the step says so loudly rather than passing quietly.
+      - name: Public-readiness gate
+        env:
+          SENSITIVE_TOKENS: ${{ secrets.SENSITIVE_TOKENS }}
+        run: |
+          if [ -n "${SENSITIVE_TOKENS:-}" ]; then
+            printf '%s\n' "$SENSITIVE_TOKENS" > "$RUNNER_TEMP/tokens.txt"
+            export SCT_TOKENS_FILE="$RUNNER_TEMP/tokens.txt"
+            bash scripts/check-public-ready.sh --strict
+            rm -f "$RUNNER_TEMP/tokens.txt"
+          else
+            echo "::warning title=Token scanning degraded::No SENSITIVE_TOKENS secret is set, so the token scan is OFF. Structural checks still ran. Set the secret to restore full coverage."
+            bash scripts/check-public-ready.sh
+          fi
+
+      - name: Style gate
+        run: bash scripts/check-style.sh
+
+      - name: Single source of truth
+        run: bash scripts/check-single-source.sh
+
+      # The boundary gate needs the instance overlay, which exists on one machine and never
+      # here; it self-guards to a no-op. Kept in CI so a tracker or inventory committed later
+      # is judged from the first commit, not from whenever someone remembers (TK-076).
+      - name: Efficiency proposals never trade quality
+        run: bash scripts/check-proposal.sh
+
+      - name: Docs describe, source defines
+        run: bash scripts/check-doc-claims.sh
+
+      # Registers hold only open work (docs/plans/live-registers-and-archives.md). ADVISORY until
+      # the outstanding count it prints reaches zero, then --strict (step 8 of that plan). The same
+      # form as "Version agrees with the range": the base ref through env, on the full checkout,
+      # with no shallow fetch. It sits before the docs-moved step, whose shallow fetch would
+      # otherwise shorten the base this one reads. Preservation (C5) compares a branch with its
+      # base, which a push or a scheduled run does not have, so there it is skipped and says so.
+      - name: Registers hold only open work
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            bash scripts/check-registers.sh --range "origin/$BASE_REF...HEAD"
+          else
+            echo "::notice title=Preservation not checked::C5 needs a base, and a $EVENT run has none. Every other register check ran."
+            bash scripts/check-registers.sh --skip-preservation
+          fi
+
+      # Needs a range, so it runs only on a pull request, and needs the base commit, so the
+      # checkout must not be shallow. A silent skip here would be indistinguishable from a pass.
+      - name: Docs moved with their sources
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          bash scripts/check-doc-sync.sh --range "origin/${{ github.base_ref }}...HEAD"
+
+      # VERSION must agree with what the commits since the newest tag say, and only a
+      # `chore(release)` commit may move it. On a pull request the range and the title it will
+      # land under are judged too. The checkout above fetched every branch and tag, so the base
+      # is already present and no shallow fetch is needed (the docs-moved step's fetch is what
+      # makes that step lose its merge base when main moves).
+      - name: Version agrees with the range
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            bash scripts/check-version-bump.sh --range "origin/$BASE_REF...HEAD" --subject "$PR_TITLE"
+          else
+            bash scripts/check-version-bump.sh
+          fi
+
+      # Is a release owed? Advisory (TK-127): it annotates an overdue release as a warning and
+      # never fails the build, per docs/deprecation.md, until its reading of real history has been
+      # seen to be right. Not on pull requests: a release is owed by the default branch.
+      - name: Release due
+        if: github.event_name != 'pull_request'
+        run: bash bin/sct release --status --annotate
+
+      - name: Generated state is marked
+        run: bash scripts/check-generated-state.sh
+
+      - name: Template and ignore-rule parity
+        run: bash scripts/check-parity.sh
+
+      - name: Gates do not reach the network
+        run: bash scripts/check-offline.sh
+
+      - name: Context budget
+        run: bash scripts/check-context-budget.sh
+
+      - name: Instruction ownership
+        run: bash scripts/check-instructions.sh
+
+      # Advisory while one inherited plan predates the rule; the count is visible and the flip
+      # condition is in the gate's own header. The debt register and the work queue live in the
+      # plans directory and are registers, not plans, so the gate skips them. The blocking enforcement is the sc-plan-review
+      # lens at review time.
+      - name: Plans state their goals and success criteria
+        run: bash scripts/check-plan-structure.sh
+
+      - name: Superseded copies left behind
+        run: bash scripts/check-supersession.sh --strict
+
+      - name: Validation coverage
+        run: bash scripts/check-coverage.sh
+
+      - name: Environment declarations
+        run: bash scripts/sc-env check
+
+      - name: Drift
+        run: bash bin/sct audit
+
+
+  secrets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The gitleaks BINARY, not gitleaks-action: the action requires a paid licence key for
+      # organisation-owned repositories and fails closed without one, which turned this job red
+      # the day the repository moved under an organisation. Pinned by version and verified by
+      # SHA-256, the pattern sc-gitops-audit already requires of private-tier repositories.
+      # Where gitleaks is already installed (a local run of this workflow) that one is used:
+      # a step written for a disposable runner must not install into an operator's machine.
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          if command -v gitleaks >/dev/null 2>&1; then gitleaks version; exit 0; fi
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          sudo install -m 0755 "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
+      # Content-entropy scanning is gitleaks' job and is never re-implemented in this
+      # repository's own linters (Goal G20). Full history on every run: the exit code is the
+      # gate. Known false positives are pinned by fingerprint in .gitleaksignore, one note each.
+      - name: gitleaks
+        run: gitleaks git --redact --no-banner -c .gitleaks.toml .

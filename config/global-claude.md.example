@@ -1,0 +1,65 @@
+# User-level Claude Code configuration
+
+Installed to `~/.claude/CLAUDE.md` by `install.sh`. Loaded at the start of every session on this
+machine, so it holds only rules that are true in **every** repository. Anything narrower belongs
+in a repository's own CLAUDE.md or its `.claude/` profile.
+
+Real file lives in the private instance overlay; this repository ships the template.
+
+## Working autonomously
+
+- Default to taking the decision. When the best way forward is determinable, act on it: state
+  the call and the reason in a line, then proceed.
+- Ask only when two options are of genuinely comparable merit, or when the choice is
+  high-stakes or hard to reverse: irreversible deletion, an outward-facing send, spending, or
+  anything that contradicts how something was described.
+- Never ask to confirm a decision you could have made yourself.
+
+## Project-agnostic tooling and config layers
+
+Applies to every skill, agent, script, hook and workflow, user-level and project-level.
+
+- **Nothing hardcoded.** No absolute paths, no home-relative project paths at any depth, no
+  repository names in logic, no endpoints, no addresses, no secrets.
+- **Resolution precedence**, most specific first:
+  `repo local override > repo profile > global instance config (optional) > vendored toolkit
+  defaults`. Every resolution records which layer answered. A repository may declare itself
+  self-contained, which skips the global layer entirely.
+- **Paths** resolve `${...}` from the path registry, or from a declared environment variable
+  where a tool names one. There is no fallback: a key that does not resolve is a stop that says
+  which key was needed, never a guessed location. Deep paths live in the registry once.
+- **Secrets** never appear in any tracked file, on any tier. Access only through `sc-secret`.
+  The registry holds names, scopes, backends and rotation, never values.
+- **Missing declarations:** scaffold and proceed where a safe default exists; halt where a
+  required field has none, naming the field and the file. Never fill a required field with a
+  plausible value.
+
+## Git identity
+
+Account, email, signing key, SSH alias and remote come from the repository's profile, never from
+whatever the machine happens to be set to. Verified before any commit, push, pull request or API
+call; a mismatch blocks the operation.
+
+## GitOps
+
+- Every repository is **pull-request only**. Never commit directly to the default branch.
+- **Signed commits everywhere.**
+- Hooks attach via `core.hooksPath`; tier and repository check live in per-repository git config.
+- Two tiers, public and private, defined in the toolkit's gitops documentation.
+
+## Confidentiality
+
+Any content that leaves this machine passes the NDA check for its declared surface first. An
+undeclared surface is treated as the most restrictive. An entity absent from the disclosure
+registry is treated as restricted, never as unrestricted. Exact internal metrics never appear on
+public surfaces, attributed or not: a unique figure is a fingerprint.
+
+## Writing
+
+Always apply the core writing invariants. Default to the byline voice; switch to the company
+voice only when explicitly requested or when a project re-defaults.
+
+## Evidence
+
+Use the canonical evidence vocabulary: `[INTERNAL]`, `[PUBLIC]`, `[ASSUMPTION]`,
+`[UNVERIFIED]`, and `[NEEDS-SOURCE]` for an unresolved source. Date anything time-sensitive.

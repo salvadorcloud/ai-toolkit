@@ -1,0 +1,12 @@
+# How the documentation gate is invoked in THIS repository. One place, so the invocation cannot
+# drift between the test suite, CI, and whatever a person types (Goal G17).
+# Inherits everything else from .claude/profile.yaml (TK-009).
+version: 1
+skills_dir: skills
+agents_dir: agents
+docs_root: docs
+readme: README.md
+exclude:
+  - decisions/*
+  - plans/*
+  - archive/**

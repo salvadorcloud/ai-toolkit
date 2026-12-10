@@ -1,0 +1,54 @@
+# sc-efficiency-optimizer manifest for this repository.
+#
+# WHY THIS FILE IS THIN. The efficiency settings this repository actually runs on are declared
+# in `.claude/profile.yaml` under `efficiency:` and that file owns them (TK-009, the same
+# inheritance `.claude/docs-sync.yaml` uses). Restating them here would create the second source
+# of truth `docs/conventions.md` forbids, and the copy would drift silently because nothing
+# compares them.
+#
+# So this file declares only what the profile does NOT hold, and points the observer at the
+# profile itself by listing it among the invariants: the agent reads `invariants_doc` in full,
+# which is how the real `efficiency:` block reaches it from its owner rather than from a copy.
+#
+# The durable fix is one layer up: the fleet skill should fall back to a repository's
+# `.claude/profile.yaml` when no dedicated manifest exists, and then this file would not need to
+# exist at all. Until it does, this is the bridge.
+version: 1
+
+inherits: .claude/profile.yaml     # owner of context_budget_lines, record_path,
+                                   # observer_threshold_tool_calls and review_loop_cap.
+
+invariants_doc:
+  # Read in full before cost is judged. The charter is what the repository may be held to, the
+  # decision log is what it has already settled and must not silently reopen, and the profile
+  # carries the efficiency settings themselves.
+  - CHARTER.md
+  - docs/decisions/log.md
+  - .claude/profile.yaml
+
+output_path: .claude/efficiency/proposals.md
+
+# This repository ships tools; it does not ship chapters. A unit of work is one pull request,
+# which is also the unit the run records use and the unit the gates run against.
+work_unit: pull request
+
+review_loop:
+  # Owned by `.claude/profile.yaml` -> efficiency.review_loop_cap. Mirrored here because the
+  # skill reads this file, and the two must never disagree. If they ever do, the profile wins.
+  cap: 3
+  # The lenses this repository actually selects from, declared in `.claude/plan-review.yaml`.
+  # They are plan lenses because plans, not prose, are what this repository reviews.
+  reviewer_types: [supersession, accuracy, completeness, disclosure]
+
+structure_doc:
+  - CHARTER.md
+  - docs/plans
+
+context:
+  run_records: .claude/efficiency/run-records.yaml   # append-only measured evidence (Goal G58),
+                                                     # written by scripts/run-record.py.
+  proposal_gate: scripts/check-proposal.sh           # every proposal is held to it: efficiency
+                                                     # never buys itself with quality.
+  threshold_note: >-
+    A run below the profile's observer_threshold_tool_calls is not recorded at all. The threshold
+    is a refusal, not a filter.

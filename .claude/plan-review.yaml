@@ -1,0 +1,144 @@
+# sc-plan-review manifest for this repository.
+#
+# WHY THIS EXISTS. The toolkit shipped sc-plan-review and never ran it on its own plans, for
+# the same reason check-boundary ran in no CI: nothing declared that it should. A tool the
+# toolkit ships and does not use on itself is the failure G8 exists to refuse, one layer up
+# from where the gates look.
+#
+# The skill and the sc-plan-reviewer agent stay generic. Everything specific to this
+# repository lives here.
+
+plan_globs:
+  - "docs/plans/**/*.md"
+
+# This repository's locked decisions live in two places, and a plan is judged against both:
+# the goals it must not contradict, and the decisions it must not silently reopen.
+constitution: "CHARTER.md"
+rule_library: "docs/decisions/log.md"
+
+lenses:
+  supersession:
+    when: always
+    role: >-
+      For every change the plan proposes, name the incumbent it replaces, find EVERY copy of that
+      incumbent (vendored copies, overlays, symlink targets, generated artefacts, an older export),
+      and read the resolution order that decides between them. Anything that can still resolve to
+      the old thing means the new thing has not superseded it: they coexist and the lookup order
+      picks silently. Then check the plan says how the incumbent goes away, what proves it is gone,
+      and what the rollback is. Verify by grepping; never trust the plan's claim there is only one.
+    grounds_in:
+      - "."
+      - ".claude/toolkit.lock"
+      - "scripts/check-supersession.sh"
+  accuracy:
+    when: always
+    role: >-
+      Verify, do not trust. Open every file, script, schema, gate, subcommand, goal id and
+      decision id the plan names, and mark each claim CONFIRMED or WRONG with path:line. Counts
+      and line numbers are claims: recount them. A wrong claim is a blocker, because a plan is
+      read as a description of the repository and acted on without re-checking. Beware
+      punctuation in decision headings: this log uses both `## TK-076,` and `## TK-077.`, and a
+      regex assuming one silently misses the other.
+    grounds_in:
+      - "CHARTER.md"
+      - "docs/decisions/log.md"
+      - "docs/archive/README.md"   # a cited id may be archived; the index names its file (TK-130)
+      - "scripts/"
+      - "gitops/"
+      - "hooks/"
+      - "bin/sct"
+      - "schemas/"
+      - ".github/workflows/ci.yml"
+      - ".claude/profile.yaml"
+
+  redundancy-ambiguity:
+    when: always
+    role: >-
+      Two failures that look like thoroughness. REDUNDANCY: a claim restated in three sections
+      is three places to update and two places to drift, and it hides which one is canonical.
+      Report anything asserted more than twice and name the section that should own it.
+      AMBIGUITY: every vocabulary term the plan introduces must be defined exactly once before
+      use, every enumerated value must appear in the definition that governs it, and no term may
+      appear in a signature or example without being defined in prose. A value used but never
+      defined is a major; a term defined twice with different meanings is a blocker.
+    grounds_in:
+      - "config/voice/core.md"
+      - "docs/conventions.md"
+
+  cross-dependencies:
+    when: always
+    role: >-
+      Build the dependency graph the plan implies and hold it against the order the plan
+      proposes. For every step ask what it renames, deletes, or makes canonical, and which later
+      step assumed the old value. Name every CASCADING effect that reaches beyond this
+      repository: anything vendored, pinned, digested or fetched elsewhere multiplies by the size
+      of the fleet, and a rename after a ship is a rename every host must review. An ordering
+      inside a single step counts and is the one most often missed, because nothing in a numbered
+      sequence makes it visible. A step whose dependency lands after it is a blocker.
+    grounds_in:
+      - "bin/sct"
+      - "scripts/fleet-sweep.sh"
+      - "gitops/hooks/"
+      - ".github/workflows/ci.yml"
+
+  goals-and-success:
+    when: always
+    role: >-
+      A plan must state what it is FOR and how to tell it was applied CORRECTLY, and both are
+      blockers when absent. GOALS: each traceable to something this repository already values (a
+      CHARTER goal, a decision in the log, a rule); a goal that only restates the request is not a
+      goal, and a plan with no stated NON-goal has usually not decided where it stops. SUCCESS
+      CRITERIA: each falsifiable, with a command wherever one exists; a criterion nobody can run is
+      an intention. Demand three things weak sections omit: the single criterion that would mean it
+      worked if only one were true, NEGATIVE criteria (what must NOT have happened, such as a check
+      weakened to make the migration pass or a second copy of the thing being unified), and
+      ROLLBACK (up to which step this is a single revert, and from which step it is not). Check the
+      criteria against the body: a criterion the sequence cannot actually deliver is a major.
+    grounds_in:
+      - "CHARTER.md"
+      - "docs/decisions/log.md"
+      - "docs/archive/README.md"   # a cited id may be archived; the index names its file (TK-130)
+      - "config/docs/templates/plan.md"
+
+  completeness:
+    when: always
+    role: >-
+      Every surface the plan touches is accounted for: kept, changed, created, deleted, or
+      deliberately unchanged with the reason stated. A plan that silently drops an existing gate,
+      step or guarantee is a blocker. Check the plan's own scope-boundary section against what
+      the body actually proposes, and flag any claim of "no behaviour change" that the body
+      contradicts.
+    grounds_in:
+      - ".github/workflows/ci.yml"
+      - "scripts/"
+      - "docs/features-and-usage.md"
+
+  process-locked:
+    when: always
+    role: >-
+      The plan must not reopen a decision the log records as Active without saying that it is
+      amending it and why. New decision ids must be allocated from the default branch, counting
+      the archive as well as the live log, never from the branch that writes them (TK-091). Goal and decision ids cited must exist and must say
+      what the plan claims they say.
+    grounds_in:
+      - "CHARTER.md"
+      - "docs/decisions/log.md"
+      - "docs/archive/README.md"   # a cited id may be archived; the index names its file (TK-130)
+
+  disclosure:
+    when: always
+    role: >-
+      This repository is public tier by policy, so a committed plan is a public surface from its
+      first commit. Judge it as one: no client names, no internal hostnames, no account
+      identifiers, no exact-form internal metrics. The deterministic token scan is external (see
+      the skill's requires.external_repos); if it cannot run, say so rather than reporting a
+      pass.
+    grounds_in:
+      - "SECURITY.md"
+      - "instance-manifest.yaml"
+
+loop:
+  cap_rounds: 3
+  stop_when: "no blocker or major findings remain"
+  default_mode: audit
+  amend_mode: build

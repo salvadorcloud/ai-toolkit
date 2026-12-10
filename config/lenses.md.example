@@ -1,0 +1,19 @@
+# Reviewer lenses
+
+The catalogue of reviewer lenses this instance uses. One section per lens. A review skill picks
+the lenses a content type declares and gives each its section, so a lens judges only what is in
+its remit and leaves the rest to its neighbours.
+
+Keep real engagements out of the examples you write here if this file could ever be shared: a
+remit that explains itself with a client's name is a disclosure.
+
+## example-lens
+
+**Remit.** The one question this lens answers about a draft.
+
+**Boundaries.** What it must leave to another lens, and which lens that is.
+
+**PASS bar.** What has to be true for this lens to pass the draft. State it so that two
+reviewers would reach the same verdict.
+
+**Severity guide.** What counts as a blocker, a major and a minor for this lens.

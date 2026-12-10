@@ -1,0 +1,49 @@
+# Instance data. This repository ships templates; real values live in the private instance
+# overlay (see instance-manifest.yaml and TK-005). Nothing here is ever committed.
+config/projects.json
+config/gitops-tiers.json
+config/personas.md
+config/secrets-registry.yaml
+config/sensitive-tokens.txt
+# Not `config/facts/`: git cannot re-include a file inside an excluded DIRECTORY, so a
+# directory rule here silently swallows the .example templates that are meant to ship.
+config/facts/engagements.yaml
+config/facts/claims-evidence.yaml
+config/facts/obligations.yaml
+config/facts/references.yaml
+config/voice/byline.md
+config/voice/company.md
+config/global-claude.md
+secrets/
+!secrets/README.md
+!**/*.example
+
+# Instance-bound tools: excluded from this repository on purpose, because each is tied to one
+# person or one engagement (TK-021, TK-023). Ignored so they cannot drift back in.
+CLAUDE.md
+config/lenses.md
+skills/sc-network-pitch
+skills/sc-engagement-boundary-audit
+skills/sc-secret-file-add
+skills/sc-secret-file-sync
+skills/sc-secret-file-scan
+agents/sc-pitch-reviewer*
+
+# Local overrides
+*.local.yaml
+*.local.json
+.env
+
+# Regulatory mirror: manifest.yaml is the versioned index; the texts are a rebuildable cache.
+config/regulatory/**/*.pdf
+config/regulatory/**/*.source.txt
+config/regulatory/**/*.txt
+config/regulatory/.last-update.json
+
+# Build and machine noise
+# The project virtualenv the gate prefers (scripts/setup-venv.sh). Rebuilt from requirements.txt.
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.log

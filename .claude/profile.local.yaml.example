@@ -1,0 +1,24 @@
+# Local override for this repository's profile. Gitignored: never committed.
+#
+# The resolution chain is, most specific first (TK-010):
+#   repo local override  >  repo profile  >  global instance config  >  vendored defaults
+#
+# So anything here wins over .claude/profile.yaml, for this checkout only. Use it for what is
+# true of YOUR machine and nobody else's, never for a decision the repository has made: a value
+# that belongs to the repository belongs in profile.yaml where reviewers can see it.
+#
+# Copy to .claude/profile.local.yaml and edit. Every key is optional.
+
+# version: 1
+
+# identity:
+#   # A second forge account, or a differently-named signing key on this machine.
+#   # The key id is 16 hex characters. It is NOT written out here even as an example: a
+#   # hex-shaped placeholder is high-entropy and secret scanners refuse it, which is how this
+#   # very file failed a gitleaks job (TK-046 again, in a template this time).
+#   account: some-other-account
+#   signing_key: <your 16-character key id>
+
+# efficiency:
+#   # Measure more of your own runs than the repository's default asks for.
+#   observer_threshold_tool_calls: 10

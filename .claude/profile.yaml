@@ -1,0 +1,100 @@
+# Repository profile. The single place this repository describes itself (TK-009).
+# Skill manifests inherit from this and hold only what is genuinely skill-specific.
+# Schema: schemas/repo-profile.schema.json
+
+version: 1
+
+# Resolves identically on any machine: this repository must never depend on one operator's
+# global config to behave correctly (Goal G3, TK-010).
+self_contained: true
+
+repo:
+  name: salvadorcloud-ai-toolkit
+  purpose: "The canonical source of the fleet's principles, rules and enforcing automation."
+  content_surfaces:
+    - public
+  boundaries:
+    - holds: "Instance data: path and tier registries, disclosure and claims registries, personas, voice profiles, the secret store"
+      location: "private instance overlay; templates only are shipped here"
+    - holds: "Machine setup: shell, package manager, service configuration"
+      location: "the dotfiles repository"
+    - holds: "Regulatory primary texts"
+      location: "a rebuildable local cache, indexed here by manifest only"
+
+identity:
+  account: gio-salvador
+  name: Giovanni Salvador
+  email: giovanni@salvador.cloud
+  signing_key: 4731C77A7244EA68
+  remote: git@github.com:salvadorcloud/ai-toolkit.git
+
+# PUBLIC tier by policy even while the repository is private on the forge: it is built so that
+# publishing is a one-step decision, and that property only holds if the public-tier gates run
+# continuously rather than being switched on at flip time (TK-003).
+gitops:
+  tier: public
+  main_policy: pr-only
+  repo_check: "bash tests/run.sh"
+
+concurrency:
+  model: worktree
+
+context:
+  voice: core
+  evidence_markers: [INTERNAL, PUBLIC, ASSUMPTION, UNVERIFIED, NEEDS-SOURCE]
+
+state:
+  generated:
+    - .claude/efficiency/run-records.yaml
+    - docs/skills/README.md
+    - docs/agents/README.md
+    - docs/decisions/README.md
+    - docs/archive/README.md
+  authored:
+    - CHARTER.md
+    - docs/decisions/log.md
+    - docs/archive/decisions
+    - docs/archive/plans
+  local_only:
+    - .claude/profile.local.yaml
+
+enforce_instruction_ownership: true
+
+efficiency:
+  context_budget_lines: 400
+  record_path: .claude/efficiency/run-records.yaml
+  observer_threshold_tool_calls: 40
+  review_loop_cap: 3
+
+# Registers: files whose open entries are what people read. Each is a pair, the live file and an
+# archive at the derived path under the docs root's archive directory, and scripts/registers.py
+# holds the line (docs/plans/live-registers-and-archives.md). This repository keeps its
+# historical file names by declaration (D8, D11). The vocabularies here are the single owner of
+# which statuses exist.
+registers:
+  decisions:
+    live: docs/decisions/log.md
+    shape: sections
+    prefix: TK
+    live_statuses: [Active]
+    terminal_statuses: [Superseded, Withdrawn, Absorbed]
+    never_landed: [TK-100, TK-101, TK-102]   # allocated together, renumbered before landing
+    index: docs/decisions/README.md          # optional; sections registers only
+  debt:
+    live: docs/plans/inherited-debt.md
+    shape: sections
+    prefix: TD
+    live_statuses: [Open, Accepted]
+    terminal_statuses: [Resolved, Closed, Withdrawn]
+  queue:
+    live: docs/plans/queued-generalisations.md
+    shape: rows
+    prefix: TQ
+    live_statuses: [Queued, Triggered]
+    terminal_statuses: [Done, Dropped, Superseded]
+  plans:
+    live: docs/plans
+    shape: files
+    live_statuses: [Planned, Started]
+    terminal_statuses: [Built, Withdrawn, Superseded]
+archive_index: docs/archive/README.md

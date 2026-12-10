@@ -1,0 +1,22 @@
+{
+  "$comment": "GitOps tier registry. Maps each repository to a tier: public | private. Read by gitops/setup-gitops.sh, sct and the audit skills. Absent repository => derive from remote visibility. Optional per repository: repo_check (a command the pre-push hook runs), hardcoding (warn | block | block-all: what the pre-push hardcoding step refuses), repo_visibility (the forge visibility, when it differs from the tier), self_managed_hooks (true when the repository ships its own hooks and the installer must skip it) and note. repo_check and hardcoding are copied into git config when setup-gitops.sh runs, so re-run it after an edit.",
+  "defaults": {
+    "signed_commits": "required-everywhere",
+    "main_policy": "pr-only-everywhere",
+    "secret_scanner": "gitleaks",
+    "forbidden_token_scanner": "${projects.example_project}/scripts/lib/scan-forbidden-tokens.sh"
+  },
+  "repos": {
+    "~/projects/example-project": { "tier": "private", "repo_check": "bash scripts/validate.sh", "hardcoding": "block" },
+    "~/projects/example-site": { "tier": "public", "self_managed_hooks": true },
+    "~/projects/example-unpublished": { "tier": "public", "repo_visibility": "private", "note": "Public tier by policy while still private on the forge." }
+  },
+  "$exempt_comment": "Exemption is a recorded decision, never a location: a repository runs without hooks only if it is listed here, with a note saying why. `sct exempt` writes both.",
+  "exempt": [
+    "~/projects/third-party",
+    "~/projects/third-party/*"
+  ],
+  "exempt_notes": {
+    "~/projects/third-party": "Other people's code, cloned to read. Nothing is committed from here."
+  }
+}

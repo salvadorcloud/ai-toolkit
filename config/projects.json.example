@@ -1,0 +1,9 @@
+{
+  "$comment": "Canonical cross-project path map. Tools resolve ${...} from this file. Missing file or key => stop and say which key was needed. There is no fallback, and a location is never guessed. Never duplicate a resolved path into a second source.",
+  "projects": {
+    "example_project": "~/projects/example-project"
+  },
+  "paths": {
+    "example_deep_path": "${projects.example_project}/src/content"
+  }
+}

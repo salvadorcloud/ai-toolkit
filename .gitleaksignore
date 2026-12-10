@@ -1,0 +1,7 @@
+# Findings pinned by fingerprint. One note each; anything not listed here fails the scan.
+#
+# Both are the same placeholder, `ABCDEF0123456789`, written as an illustrative signing-key id
+# in a template and then quoted in the decision that records the mistake (TK-069). It was
+# never a key. The template now reads `<your 16-character key id>`.
+25743fc9f2ffb73f71c7efa28bbf18c01d60db38:.claude/profile.local.yaml.example:generic-api-key:17
+b72b1b81120ff112023d60d72e5fe2ebe9c99000:docs/decisions/log.md:generic-api-key:1229
